@@ -8,7 +8,6 @@
 package av1
 
 import (
-	"errors"
 	"fmt"
 
 	"github.com/go-avkit/av1/block"
@@ -29,7 +28,7 @@ type Limits struct {
 }
 
 // ErrUnsupported is returned for streams the decoder cannot decode yet: inter
-// frames, intra block copy and show_existing_frame.
+// frames and show_existing_frame.
 var ErrUnsupported = block.ErrUnsupported
 
 // Picture is a decoded picture. Its planes belong to the Decoder and stay
@@ -51,6 +50,11 @@ type Picture struct {
 // ready to use. A Decoder is not safe for concurrent use.
 type Decoder struct {
 	Limits Limits
+	// OperatingPoint selects the operating point (default 0): OBUs outside it
+	// are dropped (spec 5.3.1).
+	OperatingPoint int
+
+	hook func(point string, fh *header.FrameHeader) // test seam, see at
 
 	hd      header.Decoder
 	started bool
@@ -78,6 +82,7 @@ type pending struct {
 func (d *Decoder) Decode(tu []byte) ([]Picture, error) {
 	if !d.started {
 		d.hd.Limits = d.Limits.Header
+		d.hd.OperatingPoint = d.OperatingPoint
 		d.started = true
 	}
 	d.pics = d.pics[:0]
@@ -94,6 +99,13 @@ func (d *Decoder) Decode(tu []byte) ([]Picture, error) {
 	return d.pics, nil
 }
 
+// at calls the test hook, if any, at a point of the frame's life.
+func (d *Decoder) at(point string, fh *header.FrameHeader) {
+	if d.hook != nil {
+		d.hook(point, fh)
+	}
+}
+
 func (d *Decoder) obu(o obu.OBU) error {
 	res, err := d.hd.Decode(o)
 	if err != nil {
@@ -103,8 +115,8 @@ func (d *Decoder) obu(o obu.OBU) error {
 		return nil
 	}
 	if res.Frame != nil && !res.FrameCopy && o.Type != obu.TypeTileGroup {
-		if res.Frame.ShowExistingFrame {
-			return fmt.Errorf("av1: show_existing_frame: %w", ErrUnsupported)
+		if err := supported(res.Frame); err != nil {
+			return err
 		}
 		if err := d.start(res.Frame); err != nil {
 			return err
@@ -115,9 +127,7 @@ func (d *Decoder) obu(o obu.OBU) error {
 	}
 	c := d.cur
 	for _, td := range res.Tiles.Tiles {
-		if td.Offset < 0 || td.Size < 0 || td.Offset+td.Size > len(o.Payload) {
-			return errors.New("av1: tile data outside the OBU")
-		}
+		// header.Decoder has checked td against the payload.
 		cdf := c.base
 		cdf.ResetTile()
 		if _, err := block.DecodeTileFrame(c.frame, td.TileNum, o.Payload[td.Offset:td.Offset+td.Size], &cdf); err != nil {
@@ -136,19 +146,26 @@ func (d *Decoder) obu(o obu.OBU) error {
 	return nil
 }
 
-// start prepares the decoding of the frame fh.
-func (d *Decoder) start(fh *header.FrameHeader) error {
+// supported refuses the frames this decoder cannot decode yet.
+func supported(fh *header.FrameHeader) error {
+	if fh.ShowExistingFrame {
+		return fmt.Errorf("av1: show_existing_frame: %w", ErrUnsupported)
+	}
 	if !fh.FrameIsIntra {
 		return fmt.Errorf("av1: inter frame: %w", ErrUnsupported)
 	}
-	if fh.AllowIntrabc {
-		return fmt.Errorf("av1: intra block copy: %w", ErrUnsupported)
-	}
+	return nil
+}
+
+// start prepares the decoding of the frame fh.
+func (d *Decoder) start(fh *header.FrameHeader) error {
 	seq := d.hd.Sequence()
+	d.at("start", fh)
 	f, err := block.NewFrame(seq, fh, d.states)
 	if err != nil {
 		return fmt.Errorf("av1: %w", err)
 	}
+	d.at("framed", fh)
 	c := &pending{seq: seq, fh: fh, frame: f, done: map[int]bool{}}
 	if fh.PrimaryRefFrame == header.PrimaryRefNone {
 		c.base.InitDefaults(fh.Quant.BaseQIdx)
@@ -183,6 +200,7 @@ func (d *Decoder) finish(c *pending) error {
 		pix, stride, w, h := c.frame.Plane(p)
 		curr[p] = postfilter.Plane{Pix: pix, Stride: stride, W: w, H: h}
 	}
+	d.at("finish", c.fh)
 	res, err := d.pf.Run(c.seq, c.fh, c.frame.Info(), &curr, nil)
 	if err != nil {
 		return fmt.Errorf("av1: post-filter: %w", err)

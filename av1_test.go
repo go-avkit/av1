@@ -142,6 +142,7 @@ func checkVector(t *testing.T, name string, n int) {
 
 func TestAllIntraMD5(t *testing.T) {
 	checkVector(t, "av1-1-b8-02-allintra", 0)
+	checkVector(t, "av1-1-b8-16-intra_only-intrabc-extreme-dv", 0)
 	for _, w := range []string{"16", "18", "34", "64", "66", "196", "198", "202", "210", "226"} {
 		for _, h := range []string{"16", "18", "32", "64", "66", "196", "226"} {
 			name := "av1-1-b8-01-size-" + w + "x" + h
@@ -181,6 +182,32 @@ func TestInterFrameIsUnsupported(t *testing.T) {
 	}
 	if len(pics) != 0 {
 		t.Fatalf("%d pictures with an error", len(pics))
+	}
+}
+
+// TestOperatingPointDropsLayers: av1-1-b8-22-svc-L1T2 has two temporal layers;
+// the second temporal unit belongs to the enhancement layer, so operating
+// point 1 (the base layer alone) drops it where operating point 0 refuses it.
+func TestOperatingPointDropsLayers(t *testing.T) {
+	tus, _ := loadVector(t, "av1-1-b8-22-svc-L1T2")
+	var all av1.Decoder
+	if _, err := all.Decode(tus[0]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := all.Decode(tus[1]); !errors.Is(err, av1.ErrUnsupported) {
+		t.Fatalf("operating point 0: %v", err)
+	}
+	base := av1.Decoder{OperatingPoint: 1}
+	if _, err := base.Decode(tus[0]); err != nil {
+		t.Fatal(err)
+	}
+	pics, err := base.Decode(tus[1])
+	if err != nil || len(pics) != 0 {
+		t.Fatalf("operating point 1: %d pictures, %v", len(pics), err)
+	}
+	bad := av1.Decoder{OperatingPoint: 99}
+	if _, err := bad.Decode(tus[0]); err == nil {
+		t.Fatal("operating point 99 accepted")
 	}
 }
 

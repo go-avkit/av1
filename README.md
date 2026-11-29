@@ -2,8 +2,23 @@
 
 Clean-room AV1 decoder in pure Go. No cgo, no assembly, no third-party runtime dependency.
 
-**Status: stage S0 of S0-S8 (OBU and headers).** The module parses the OBU stream
-and the sequence and frame headers; it does not decode pixels yet.
+**Status: stage S4 of S0-S8 (intra-only decoding with every post-filter).** The
+module decodes key frames and intra-only frames to pixels: deblocking, CDEF,
+superres, loop restoration and film grain included. A stream that needs inter
+prediction is refused with `av1.ErrUnsupported`; the pictures decoded before it
+are still returned.
+
+```go
+import "github.com/go-avkit/av1"
+
+var dec av1.Decoder // zero value is ready; set Limits to tighten bounds
+pics, err := dec.Decode(temporalUnit) // one Section 5 temporal unit, e.g. an IVF frame
+for _, p := range pics {
+	// p.Planes[i] holds uint16 samples (Pix, Stride, W, H); valid until the next Decode
+}
+```
+
+The parsers are usable on their own:
 
 ```go
 import (
@@ -25,6 +40,9 @@ for _, u := range units {
 | --- | --- |
 | `obu` | OBU headers, LEB128, Section 5 low-overhead streams, Annex B length-delimited units |
 | `header` | Sequence header, frame header, decoder state (reference slots, order hints, film grain loading) |
+| `entropy`, `block`, `recon` | Symbol decoder and CDFs, tile syntax and reconstruction, transforms and predictors |
+| `postfilter` | Deblocking (7.14), CDEF (7.15), superres (7.16), loop restoration (7.17), film grain (7.18.3) |
+| `av1` (root) | `Decoder`: temporal unit in, pictures out |
 | `internal/bits` | Bit reader for the spec descriptors (`f(n)`, `su(n)`, `ns(n)`, `uvlc()`, `le(n)`) |
 
 Every size and count taken from the stream is checked against a `Limits` value
@@ -96,8 +114,37 @@ v0.3.0 left the two frames of `av1-1-b8-16-intra_only-intrabc-extreme-dv` pendin
 v0.3.1 predicts intra block copy blocks (7.11.3 with the current frame as the
 reference, bilinear filter, non-compound rounding), checked against a literal
 transcription of 7.11.3.3 and 7.11.3.4, and `block/testdata/pending_recon.txt`
-is empty. `recon.Inverse2D` no longer allocates. Inter prediction and the loop filters come in later stages; the code is scalar,
-SIMD kernels follow.
+is empty. `recon.Inverse2D` no longer allocates.
+
+S4 (post-filters, intra-only decoding) is done. `postfilter` ports sections
+7.14 to 7.17 and 7.18.3 literally: the deblocking filter, CDEF, super-resolution
+upscaling, loop restoration (Wiener and self-guided, with the stripe boundary
+rules) and film grain synthesis. `block` records the side information the
+filters read (skip, transform size, reference, segment, loop filter deltas,
+CDEF indices, restoration units) and `av1.Decoder` runs the chain per frame.
+
+`TestPostFilterGoldens` compares the output of every stage, for the 283 key and
+intra-only frames of the vectors, with hashes of the reference decoder: all
+match. `TestAllIntraMD5` decodes `av1-1-b8-02-allintra`, the key frames of the
+size vectors, the film grain vectors (8 and 10 bit), quantizer-00, the
+monochrome vectors and the two intra block copy frames of
+`av1-1-b8-16-intra_only-intrabc-extreme-dv` through `av1.Decoder` and compares every picture with the
+vector's libaom `.md5`: all match. The film grain checks cover two intra
+outputs only.
+
+Known limits of the oracle:
+
+- **Superres has no oracle**: no available vector uses it. It is a literal
+  port of 7.16, checked by synthetic tests and fuzzed (`FuzzPipeline`).
+- Monochrome and 4:4:4 post-filters are covered by synthetic tests and the
+  monochrome vectors' key frames; 4:4:4 has no vector.
+- The two lower-layer key frames of the SVC vectors are not in libaom's md5
+  lists.
+
+`FuzzDecode` and `FuzzPipeline` check that no input panics; a bomb test asserts
+a typed `LimitError` under `GOMEMLIMIT` and `ulimit -v`. `Pipeline.Run` does not
+allocate once warm; `block.NewFrame` still allocates per frame. Inter
+prediction comes in later stages; the code is scalar, SIMD kernels follow.
 
 ## License
 
