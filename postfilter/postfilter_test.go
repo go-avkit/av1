@@ -210,9 +210,9 @@ func TestDeblockLevelZeroAndSkip(t *testing.T) {
 		t.Errorf("level 0 filtered: %v", got)
 	}
 	// With level 0 even a tiny step (inside limit 1 / blimit 5) must stay.
-	in, pl, fh, f = testFrame(2, 2, func(y, x int) int { return 100 + x/4 })
+	in, pl, fh, f = testFrame(2, 2, func(y, x int) int { return 100 + 2*(x/4) })
 	Deblock(fh, f, in, pl)
-	if got := row(&pl[0], 0, 3, 2); !equal(got, []int{100, 101}) {
+	if got := row(&pl[0], 0, 3, 2); !equal(got, []int{100, 102}) {
 		t.Errorf("level 0 small step filtered: %v", got)
 	}
 	// previous block supplies the level when the current one is 0 (segment
