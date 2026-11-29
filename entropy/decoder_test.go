@@ -225,13 +225,9 @@ func TestGolombRefusesLongZeroRun(t *testing.T) {
 
 func TestGolombBound(t *testing.T) {
 	var d Decoder
-	if err := d.Init(make([]byte, 64), true); err != nil {
-		t.Fatal(err)
-	}
-	// An all-zero stream decodes as ... whatever the symbols are; a stream of
-	// 0xFF bytes makes every Bool 0 or 1 deterministically. Find one that
-	// yields a long zero run by brute force over a few fills.
-	for _, fill := range []byte{0x00, 0xFF, 0x55, 0xAA} {
+	// Streams that contain ones: Golomb returns (the all-zero tile, which
+	// does not, is TestGolombRefusesLongZeroRun).
+	for _, fill := range []byte{0xFF, 0x55, 0xAA} {
 		buf := make([]byte, 64)
 		for i := range buf {
 			buf[i] = fill
