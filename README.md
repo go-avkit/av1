@@ -56,6 +56,14 @@ Known limits of the oracle:
 
 S0 OBU and headers is released as v0.1.0. Stages S1-S8 add the pixel pipeline.
 
+S1 (entropy and block syntax) is in progress. Done: `entropy` has the symbol
+decoder (checked against a literal port of specification 8.2 and fuzzed), the
+default CDF tables and the `CDFs` frame context, all generated from the
+specification text by `internal/gen/gentables`. `block` has the constants and
+the lookup and scan tables. Not done yet: the tile syntax itself
+(partition, mode info, palette, transform, coefficients) and the
+`TestTileSyntaxGoldens` gate.
+
 ## License
 
 See `LICENSE` and `PATENTS`.

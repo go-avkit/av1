@@ -40,8 +40,6 @@ func TestClearCountersAndHash(t *testing.T) {
 	var c CDFs
 	c.InitDefaults(100)
 	h0 := c.Hash(true)
-	d := New()
-	_ = d
 	c.Each(func(_ string, cdf []uint16) { cdf[len(cdf)-1] = 7 })
 	if c.Hash(true) == h0 {
 		t.Fatal("counters not hashed")
@@ -60,6 +58,3 @@ func hashOf(q int, withCounters bool) string {
 	c.InitDefaults(q)
 	return c.Hash(withCounters)
 }
-
-// New is a stand-in that keeps the helper above honest about unused values.
-func New() *CDFs { return new(CDFs) }

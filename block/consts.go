@@ -1,0 +1,115 @@
+// Package block holds the tile-level syntax of AV1 (specification 5.11): the
+// constants and lookup tables here, the syntax elements in the other files.
+package block
+
+//revive:disable:var-naming // names follow the specification
+
+// Block sizes (spec section 3, BLOCK_*).
+const (
+	BLOCK_4X4 = iota
+	BLOCK_4X8
+	BLOCK_8X4
+	BLOCK_8X8
+	BLOCK_8X16
+	BLOCK_16X8
+	BLOCK_16X16
+	BLOCK_16X32
+	BLOCK_32X16
+	BLOCK_32X32
+	BLOCK_32X64
+	BLOCK_64X32
+	BLOCK_64X64
+	BLOCK_64X128
+	BLOCK_128X64
+	BLOCK_128X128
+	BLOCK_4X16
+	BLOCK_16X4
+	BLOCK_8X32
+	BLOCK_32X8
+	BLOCK_16X64
+	BLOCK_64X16
+	BLOCK_INVALID
+	BLOCK_SIZES = BLOCK_INVALID
+)
+
+// Transform sizes (TX_*).
+const (
+	TX_4X4 = iota
+	TX_8X8
+	TX_16X16
+	TX_32X32
+	TX_64X64
+	TX_4X8
+	TX_8X4
+	TX_8X16
+	TX_16X8
+	TX_16X32
+	TX_32X16
+	TX_32X64
+	TX_64X32
+	TX_4X16
+	TX_16X4
+	TX_8X32
+	TX_32X8
+	TX_16X64
+	TX_64X16
+	TX_SIZES_ALL
+)
+
+// Transform types.
+const (
+	DCT_DCT = iota
+	ADST_DCT
+	DCT_ADST
+	ADST_ADST
+	FLIPADST_DCT
+	DCT_FLIPADST
+	FLIPADST_FLIPADST
+	ADST_FLIPADST
+	FLIPADST_ADST
+	IDTX
+	V_DCT
+	H_DCT
+	V_ADST
+	H_ADST
+	V_FLIPADST
+	H_FLIPADST
+)
+
+// Intra prediction modes (y modes, then the chroma-only CfL mode).
+const (
+	DC_PRED = iota
+	V_PRED
+	H_PRED
+	D45_PRED
+	D135_PRED
+	D113_PRED
+	D157_PRED
+	D203_PRED
+	D67_PRED
+	SMOOTH_PRED
+	SMOOTH_V_PRED
+	SMOOTH_H_PRED
+	PAETH_PRED
+	UV_CFL_PRED
+)
+
+// Partition types.
+const (
+	PARTITION_NONE = iota
+	PARTITION_HORZ
+	PARTITION_VERT
+	PARTITION_SPLIT
+	PARTITION_HORZ_A
+	PARTITION_HORZ_B
+	PARTITION_VERT_A
+	PARTITION_VERT_B
+	PARTITION_HORZ_4
+	PARTITION_VERT_4
+)
+
+// Coefficient context constants.
+const (
+	SIG_COEF_CONTEXTS_2D = 26
+	SIG_COEF_CONTEXTS    = 42
+)
