@@ -1,11 +1,5 @@
 package entropy
 
-import (
-	"crypto/sha256"
-	"encoding/binary"
-	"encoding/hex"
-)
-
 // CoeffQIdx returns the index of the default coefficient CDF set for a
 // base_q_idx (init_coeff_cdfs, L8977).
 func CoeffQIdx(baseQIdx int) int {
@@ -38,26 +32,4 @@ func (c *CDFs) ClearCounters() {
 // frame CDFs: TileIntraFrameYModeCdf is reset from its default (L19448).
 func (c *CDFs) ResetTile() {
 	c.IntraFrameYMode = DefaultIntraFrameYModeCdf
-}
-
-// Hash returns a SHA-256 digest of every CDF value, in declaration order,
-// with the adaptation counters included when withCounters is true. The
-// intra-frame y-mode table, which the specification never saves, is excluded.
-func (c *CDFs) Hash(withCounters bool) string {
-	h := sha256.New()
-	var b [2]byte
-	c.Each(func(name string, cdf []uint16) {
-		if name == "IntraFrameYMode" {
-			return
-		}
-		n := len(cdf)
-		if !withCounters {
-			n--
-		}
-		for _, v := range cdf[:n] {
-			binary.LittleEndian.PutUint16(b[:], v)
-			h.Write(b[:])
-		}
-	})
-	return hex.EncodeToString(h.Sum(nil))
 }

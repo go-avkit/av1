@@ -39,36 +39,32 @@ func TestCoeffQIdx(t *testing.T) {
 func TestClearCountersAndHash(t *testing.T) {
 	var c CDFs
 	c.InitDefaults(100)
-	h0 := c.Hash(true)
+	h0 := c.Hash()
 	c.Each(func(_ string, cdf []uint16) { cdf[len(cdf)-1] = 7 })
-	if c.Hash(true) == h0 {
-		t.Fatal("counters not hashed")
-	}
-	if c.Hash(false) != hashOf(100, false) {
-		t.Fatal("counterless hash depends on counters")
+	if c.Hash() != h0 {
+		t.Fatal("the layout serialises the counters")
 	}
 	c.ClearCounters()
-	if c.Hash(true) != h0 {
-		t.Fatal("ClearCounters did not restore")
+	c.Each(func(_ string, cdf []uint16) {
+		if cdf[len(cdf)-1] != 0 {
+			t.Fatal("ClearCounters left a counter")
+		}
+	})
+	if c.Hash() != h0 {
+		t.Fatal("ClearCounters changed the hash")
 	}
 }
 
 func TestHashIgnoresTileIntraFrameYMode(t *testing.T) {
 	var c CDFs
 	c.InitDefaults(100)
-	h := c.Hash(true)
+	h := c.Hash()
 	c.IntraFrameYMode[0][0][0] ^= 1
-	if c.Hash(true) != h {
+	if c.Hash() != h {
 		t.Fatal("the per-tile intra-frame y-mode table is hashed")
 	}
 	c.ResetTile()
 	if c.IntraFrameYMode != DefaultIntraFrameYModeCdf {
 		t.Fatal("ResetTile did not restore the default")
 	}
-}
-
-func hashOf(q int, withCounters bool) string {
-	var c CDFs
-	c.InitDefaults(q)
-	return c.Hash(withCounters)
 }
