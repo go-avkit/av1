@@ -1,0 +1,3 @@
+go test fuzz v1
+byte('%')
+[]byte("%xbZ\xd5\xf4\"0A07c#A7\x82a07\xfe%77A7 ")
