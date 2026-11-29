@@ -1,0 +1,54 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: linux-amd64, os: ubuntu-latest}
+          - {name: linux-386, os: ubuntu-latest, goarch: "386"}
+          - {name: darwin-arm64, os: macos-latest}
+          - {name: windows-amd64, os: windows-latest}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: gofmt
+        if: matrix.name == 'linux-amd64'
+        shell: bash
+        run: test -z "$(gofmt -l .)"
+      - name: vet
+        run: go vet ./...
+      # TestHeadersLibaomVectors needs the 242 libaom vectors and the dav1d
+      # goldens from the clean-room checkout (AV1_CLEANROOM); they are not in
+      # this repository, so CI skips that one test by name. Locally it FAILS
+      # when they are missing.
+      - name: test
+        env:
+          GOARCH: ${{ matrix.goarch }}
+        run: go test -skip TestHeadersLibaomVectors ./...
+      - name: fuzz seeds and corpus
+        if: matrix.name == 'linux-amd64'
+        run: go test -run 'Fuzz' ./...
+
+  vulncheck:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: govulncheck (v1.10.0, from a side module, no sumdb lookup of @latest)
+        run: go tool -modfile=tools/govulncheck/go.mod govulncheck ./...
