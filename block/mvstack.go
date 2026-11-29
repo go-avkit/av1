@@ -664,10 +664,9 @@ func (t *tile) addSample(deltaRow, deltaCol int) {
 	threshold := int32(min(max(max(blockWidth(b.size), blockHeight(b.size)), 16), 112))
 	diff := abs(int(c.mvs[0][0]-b.mv[0][0])) + abs(int(c.mvs[0][1]-b.mv[0][1]))
 	valid := int32(diff) <= threshold
+	// The spec also stores the first candidate when it is not valid (CandList),
+	// which only the warp fit reads; the syntax needs the counts.
 	b.numSamplesScanned++
-	if !valid && b.numSamplesScanned > 1 {
-		return
-	}
 	if valid {
 		b.numSamples++
 	}

@@ -599,9 +599,8 @@ func (t *tile) coeffs(plane, startX, startY, txSz int) error {
 
 // transformTree is transform_tree (5.11.36).
 func (t *tile) transformTree(startX, startY, w, h int) error {
-	if startX >= t.miCols*4 || startY >= t.miRows*4 {
-		return nil
-	}
+	// A start outside the frame reads the scratch cell and ends in
+	// transformBlock, which holds the frame bound.
 	lumaTx := int(t.cell(startY>>2, startX>>2).txSize)
 	if w <= TxWidth[lumaTx] && h <= TxHeight[lumaTx] {
 		return t.transformBlock(0, startX, startY, findTxSize(w, h), 0, 0)
