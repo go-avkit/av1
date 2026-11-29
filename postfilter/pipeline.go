@@ -136,9 +136,6 @@ func (p *Pipeline) Run(seq *header.SequenceHeader, fh *header.FrameHeader, in *I
 	}
 	res := Result{Frame: lrA, Output: lrA}
 	if fh.FilmGrain.ApplyGrain {
-		if err := ValidateFilmGrain(&fh.FilmGrain, f); err != nil {
-			return Result{}, err
-		}
 		for pl := 0; pl < f.NumPlanes; pl++ {
 			w, h := PlaneDims(fh, f, pl)
 			o := &outA[pl]
