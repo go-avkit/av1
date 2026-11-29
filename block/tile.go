@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-avkit/av1/entropy"
 	"github.com/go-avkit/av1/header"
+	"github.com/go-avkit/av1/recon"
 )
 
 // ErrUnsupported is returned for tile syntax this package does not parse yet:
@@ -110,6 +111,7 @@ type tile struct {
 	eob, planeTxType int
 	dq               [1024]int32
 	res              [64 * 64]int32
+	ibc              recon.BlockCopyScratch
 
 	b        blk
 	quant    [1024]int32
@@ -513,6 +515,9 @@ func (t *tile) decodeBlock(r, c, size int) error {
 				t.f.segIDs[i] = uint8(b.segID)
 			}
 		}
+	}
+	if b.useIntrabc {
+		t.predictIntrabc()
 	}
 	return t.residual()
 }

@@ -169,7 +169,8 @@ func (x *tx) h(a, b int, flip bool) {
 }
 
 func (x *tx) dct(n int) {
-	cp := make([]int64, 1<<n)
+	var cpbuf [64]int64
+	cp := cpbuf[:1<<n]
 	copy(cp, x.t)
 	for i := range cp {
 		x.t[i] = cp[brev(n, i)]
@@ -345,7 +346,8 @@ func (x *tx) dct(n int) {
 
 func (x *tx) adstIn(n int) {
 	n0 := 1 << n
-	cp := make([]int64, n0)
+	var cpbuf [16]int64
+	cp := cpbuf[:n0]
 	copy(cp, x.t)
 	for i := 0; i < n0; i++ {
 		idx := n0 - i - 1
@@ -358,7 +360,8 @@ func (x *tx) adstIn(n int) {
 
 func (x *tx) adstOut(n int) {
 	n0 := 1 << n
-	cp := make([]int64, n0)
+	var cpbuf [16]int64
+	cp := cpbuf[:n0]
 	copy(cp, x.t)
 	for i := 0; i < n0; i++ {
 		a := (i >> 3) & 1
@@ -532,8 +535,11 @@ func Inverse2D(res, dq []int32, txSz, txType int, lossless bool, bitDepth int) {
 	rowR := uint(bitDepth + 8)
 	colR := uint(max(bitDepth+6, 16))
 	lo, hi := -(int64(1) << (colR - 1)), int64(1)<<(colR-1)-1
-	t := make([]int64, max(w, h))
-	r := make([]int64, w*h)
+	// The row pass keeps its output in res itself (it is clipped to colR <= 22
+	// bits, so it fits an int32) and the column pass overwrites each column
+	// after reading it: no allocation.
+	var tbuf [64]int64
+	t := tbuf[:max(w, h)]
 	for i := 0; i < h; i++ {
 		row := tx{t: t[:w], r: rowR}
 		for j := 0; j < w; j++ {
@@ -553,13 +559,13 @@ func Inverse2D(res, dq []int32, txSz, txType int, lossless bool, bitDepth int) {
 			row.run(rowKind[txType], log2W)
 		}
 		for j := 0; j < w; j++ {
-			r[i*w+j] = clip3(lo, hi, round2(row.t[j], rowShift))
+			res[i*w+j] = int32(clip3(lo, hi, round2(row.t[j], rowShift)))
 		}
 	}
 	for j := 0; j < w; j++ {
 		col := tx{t: t[:h], r: colR}
 		for i := 0; i < h; i++ {
-			col.t[i] = r[i*w+j]
+			col.t[i] = int64(res[i*w+j])
 		}
 		if lossless {
 			col.wht(0)

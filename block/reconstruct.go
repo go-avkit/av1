@@ -81,9 +81,41 @@ func (t *tile) filterType(plane int) int {
 	return 0
 }
 
+// predictIntrabc is compute_prediction (5.11.33) for an intra block copy
+// block. Its RefFrame[0] is INTRA_FRAME, so someUseIntra is always set: each
+// plane is predicted in one piece, with the motion vector of this block.
+func (t *tile) predictIntrabc() {
+	b, f := &t.b, t.f
+	if f == nil {
+		return
+	}
+	planes := 1
+	if b.hasChroma {
+		planes = 3
+	}
+	for plane := 0; plane < planes && plane < t.numPlanes; plane++ {
+		subX, subY := 0, 0
+		if plane > 0 {
+			subX, subY = t.subX, t.subY
+		}
+		planeSz := t.planeResidualSize(b.size, plane)
+		w, h := Num4x4BlocksWide[planeSz]*4, Num4x4BlocksHigh[planeSz]*4
+		x, y := (b.c>>subX)*4, (b.r>>subY)*4
+		stride := f.pstride[plane]
+		recon.PredictBlockCopy(f.planes[plane], stride, recon.BlockCopyParams{
+			X: x, Y: y, W: w, H: h,
+			MvRow: int(b.mv[0][0]), MvCol: int(b.mv[0][1]),
+			SubX: subX, SubY: subY,
+			LastX: ((t.miCols*4 + subX) >> subX) - 1, LastY: ((t.miRows*4 + subY) >> subY) - 1,
+			OutW: min(w, stride-x), OutH: min(h, f.pheight[plane]-y),
+			BitDepth: t.bitDepth,
+		}, t.ibc[:])
+	}
+}
+
 // transformBlock is transform_block (5.11.35): prediction, coefficients and
-// reconstruction of one transform block. Intra block copy and inter
-// prediction are not done yet, only their residual is added.
+// reconstruction of one transform block. Inter prediction is not done yet;
+// intra block copy is predicted by predictIntrabc.
 func (t *tile) transformBlock(plane, baseX, baseY, txSz, x, y int) error {
 	startX, startY := baseX+4*x, baseY+4*y
 	subX, subY := 0, 0
