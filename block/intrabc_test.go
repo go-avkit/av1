@@ -49,5 +49,12 @@ func TestPredictIntrabc(t *testing.T) {
 	tl.predictIntrabc()
 	// No frame: nothing to do.
 	tl.f = nil
-	tl.predictIntrabc()
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("predictIntrabc without a frame panicked: %v", r)
+			}
+		}()
+		tl.predictIntrabc()
+	}()
 }
