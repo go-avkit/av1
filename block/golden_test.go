@@ -175,6 +175,12 @@ func TestTileSyntaxGoldens(t *testing.T) {
 // runVector decodes the vector and checks every frame against the golden;
 // mismatches go to bad.
 func runVector(t *testing.T, data []byte, g *s1Golden, bad func(string, ...any)) {
+	runVectorFrames(t, data, g, bad, nil)
+}
+
+// runVectorFrames is runVector that also calls onFrame with every frame whose
+// tiles all decoded, once the frame is complete (before its state is saved).
+func runVectorFrames(t *testing.T, data []byte, g *s1Golden, bad func(string, ...any), onFrame func(index int, seq *header.SequenceHeader, fh *header.FrameHeader, f *block.Frame)) {
 	tus, err := readIVF(data)
 	if err != nil {
 		t.Fatal(err)
@@ -194,6 +200,9 @@ func runVector(t *testing.T, data []byte, g *s1Golden, bad func(string, ...any))
 		cur = nil
 		if broken {
 			return
+		}
+		if onFrame != nil {
+			onFrame(fs.index, fs.seq, fs.fh, fs.frame)
 		}
 		final := fs.base
 		if !fs.fh.DisableFrameEndUpdateCdf && fs.saved != nil {

@@ -1,0 +1,4 @@
+# Vectors whose reconstruction needs a process this package lacks. The list
+# only shrinks: a vector that matches while listed fails the test.
+# Intra block copy prediction (7.11.3 with the current frame as reference).
+av1-1-b8-16-intra_only-intrabc-extreme-dv

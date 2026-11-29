@@ -22,10 +22,10 @@ type Stats struct {
 
 // miInfo is what later blocks read of an already decoded 4x4 unit.
 type miInfo struct {
-	miSize, yMode, skip, segID uint8
-	txSize                     uint8 // InterTxSizes
-	txType                     uint8 // TxTypes
-	palY, palUV                uint8 // PaletteSizes
+	miSize, yMode, uvMode, skip, segID uint8
+	txSize                             uint8 // InterTxSizes
+	txType                             uint8 // TxTypes
+	palY, palUV                        uint8 // PaletteSizes
 
 	// Inter state (RefFrames, Mvs, IsInters, SkipModes, InterpFilters,
 	// CompGroupIdxs, CompoundIdxs); written is "has been written for this
@@ -53,6 +53,8 @@ type blk struct {
 	palSizeY, palSizeUV                        int
 	palY, palU, palV                           [paletteNumColors]uint16
 	txSize                                     int
+	angleDeltaY, angleDeltaUV                  int
+	cflAlphaU, cflAlphaV                       int
 
 	// Inter state.
 	isInter, skipMode, useIntrabc bool
@@ -99,6 +101,15 @@ type tile struct {
 	// aboveSegPred and leftSegPred are AboveSegPredContext and
 	// LeftSegPredContext, indexed by absolute mi column and row.
 	aboveSegPred, leftSegPred []uint8
+
+	// blockDecoded is BlockDecoded of 5.11.3, indexed [plane][y+1][x+1].
+	blockDecoded [3][blockDecodedDim][blockDecodedDim]bool
+	// maxLumaW and maxLumaH are MaxLumaW and MaxLumaH of 5.11.35.
+	maxLumaW, maxLumaH int
+	// eob and planeTxType are what coeffs leaves for reconstruct.
+	eob, planeTxType int
+	dq               [1024]int32
+	res              [64 * 64]int32
 
 	b        blk
 	quant    [1024]int32
@@ -262,6 +273,7 @@ func (t *tile) decodeTile() error {
 			for i := range t.cdefIdx {
 				t.cdefIdx[i] = [2]int{-1, -1}
 			}
+			t.clearBlockDecoded(r, c, sb4)
 			t.readLR(r, c, sbSize)
 			if err := t.decodePartition(r, c, sbSize); err != nil {
 				return err
@@ -472,6 +484,9 @@ func (t *tile) decodeBlock(r, c, size int) error {
 		for x := 0; x < bw4 && c+x < t.c1+16; x++ {
 			m := t.cell(r+y, c+x)
 			m.yMode = uint8(b.yMode)
+			if !b.isInter && b.hasChroma {
+				m.uvMode = uint8(b.uvMode)
+			}
 			m.miSize = uint8(size)
 			m.skip = b2u(b.skip)
 			m.segID = uint8(b.segID)
@@ -581,13 +596,13 @@ func (t *tile) intraFrameModeInfo() {
 // intra mode.
 func (t *tile) intraModeRest() {
 	b := &t.b
-	t.intraAngleInfo(b.yMode)
+	b.angleDeltaY = t.intraAngleInfo(b.yMode)
 	if b.hasChroma {
 		t.readUVMode()
 		if b.uvMode == UV_CFL_PRED {
 			t.readCflAlphas()
 		}
-		t.intraAngleInfo(b.uvMode)
+		b.angleDeltaUV = t.intraAngleInfo(b.uvMode)
 	}
 	if b.size >= BLOCK_8X8 && blockWidth(b.size) <= 64 && blockHeight(b.size) <= 64 && t.fh.AllowScreenContentTools {
 		t.paletteModeInfo()
@@ -772,10 +787,12 @@ func (t *tile) readDeltaLF() {
 func isDirectional(mode int) bool { return mode >= V_PRED && mode <= D67_PRED }
 
 // intraAngleInfo reads angle_delta_y or angle_delta_uv (5.11.42, 5.11.43).
-func (t *tile) intraAngleInfo(mode int) {
+// It returns AngleDeltaY or AngleDeltaUV: the symbol less MAX_ANGLE_DELTA.
+func (t *tile) intraAngleInfo(mode int) int {
 	if t.b.size >= BLOCK_8X8 && isDirectional(mode) {
-		t.d.Symbol(t.cdf.AngleDelta[mode-V_PRED][:])
+		return t.d.Symbol(t.cdf.AngleDelta[mode-V_PRED][:]) - maxAngleDelta
 	}
+	return 0
 }
 
 // planeResidualSize is get_plane_residual_size.
@@ -804,11 +821,19 @@ func (t *tile) readUVMode() {
 func (t *tile) readCflAlphas() {
 	signs := t.d.Symbol(t.cdf.CflSign[:])
 	signU, signV := (signs+1)/3, (signs+1)%3
+	b := &t.b
+	b.cflAlphaU, b.cflAlphaV = 0, 0
 	if signU != 0 {
-		t.d.Symbol(t.cdf.CflAlpha[(signU-1)*3+signV][:])
+		b.cflAlphaU = 1 + t.d.Symbol(t.cdf.CflAlpha[(signU-1)*3+signV][:])
+		if signU == 1 { // CFL_SIGN_NEG
+			b.cflAlphaU = -b.cflAlphaU
+		}
 	}
 	if signV != 0 {
-		t.d.Symbol(t.cdf.CflAlpha[(signV-1)*3+signU][:])
+		b.cflAlphaV = 1 + t.d.Symbol(t.cdf.CflAlpha[(signV-1)*3+signU][:])
+		if signV == 1 {
+			b.cflAlphaV = -b.cflAlphaV
+		}
 	}
 }
 
