@@ -25,6 +25,11 @@ type FrameState struct {
 	MfRefFrames     []int8 // MiRows*MiCols; -1 is NONE
 	MfMvs           []Mv   // MiRows*MiCols
 	SegmentIDs      []uint8
+
+	// Pix and Stride are FrameStore: the post-filter samples of each plane
+	// (origin at index 0, UpscaledWidth by FrameHeight, subsampled for chroma).
+	Pix    [3][]uint16
+	Stride [3]int
 }
 
 // Frame is the frame-level state tile decoding reads and writes: the
@@ -61,9 +66,9 @@ type Frame struct {
 // the post-filters need. It is complete once every tile is decoded.
 func (f *Frame) Info() *postfilter.Info { return f.info }
 
-// planePad is the padding of a CurrFrame plane: a transform block is at most
-// 64 samples wide and starts inside the frame.
-const planePad = 64
+// planePad is the padding of a CurrFrame plane: a prediction block is at most
+// 128 samples wide and starts inside the frame.
+const planePad = 128
 
 // Plane returns CurrFrame[p]: the samples, the stride, and the width and
 // height of the decoded area ((MiCols*4)>>subX by (MiRows*4)>>subY). It is nil
@@ -82,6 +87,26 @@ func (f *Frame) Plane(p int) (pix []uint16, stride, w, h int) {
 // ErrNoReference is returned when an inter frame names a reference slot that
 // holds no decoded frame.
 var ErrNoReference = errors.New("block: reference slot is empty")
+
+// ErrBadReference is returned when a reference slot's samples do not fit the
+// sequence (a stream whose format changed without a key frame).
+var ErrBadReference = errors.New("block: reference frame does not match the sequence")
+
+// holdsPlanes reports whether the state keeps every plane of seq's format, so
+// that prediction may read up to its last row and column.
+func (st *FrameState) holdsPlanes(seq *header.SequenceHeader) bool {
+	for p := 0; p < seq.Color.NumPlanes && p < 3; p++ {
+		sx, sy := 0, 0
+		if p > 0 {
+			sx, sy = int(seq.Color.SubsamplingX), int(seq.Color.SubsamplingY)
+		}
+		w, h := (st.UpscaledWidth+sx)>>uint(sx), (st.FrameHeight+sy)>>uint(sy)
+		if st.Stride[p] < w || w <= 0 || h <= 0 || len(st.Pix[p]) < (h-1)*st.Stride[p]+w {
+			return false
+		}
+	}
+	return true
+}
 
 // relDist is get_relative_dist (7.12.3).
 func relDist(seq *header.SequenceHeader, a, b uint32) int {
@@ -137,6 +162,9 @@ func NewFrame(seq *header.SequenceHeader, fh *header.FrameHeader, slots [header.
 			idx := fh.RefFrameIdx[i]
 			if idx < 0 || idx >= header.NumRefFrames || slots[idx] == nil {
 				return nil, ErrNoReference
+			}
+			if !slots[idx].holdsPlanes(seq) {
+				return nil, ErrBadReference
 			}
 			f.refs[i] = slots[idx]
 		}
@@ -279,17 +307,26 @@ func abs(x int) int {
 // State runs the motion field motion vector storage process (7.19) and
 // returns what the reference frame update process (7.20) saves. Call it after
 // every tile of the frame is decoded.
-func (f *Frame) State() *FrameState {
+func (f *Frame) State() *FrameState { return f.StateInto(nil) }
+
+// StateInto is State into st, reusing its arrays when they are large enough
+// (st may be nil, or a state no reference slot holds any more).
+func (f *Frame) StateInto(st *FrameState) *FrameState {
 	fh := f.fh
 	n := fh.MiRows * fh.MiCols
-	st := &FrameState{
+	if st == nil {
+		st = &FrameState{}
+	}
+	*st = FrameState{
 		MiRows: fh.MiRows, MiCols: fh.MiCols, UpscaledWidth: fh.UpscaledWidth, FrameHeight: fh.FrameHeight,
 		FrameType: fh.FrameType, OrderHint: fh.OrderHint,
 		SavedOrderHints: fh.OrderHints,
-		MfRefFrames:     make([]int8, n),
-		MfMvs:           make([]Mv, n),
-		SegmentIDs:      make([]uint8, n),
+		MfRefFrames:     grow(st.MfRefFrames, n),
+		MfMvs:           grow(st.MfMvs, n),
+		SegmentIDs:      grow(st.SegmentIDs, n),
+		Pix:             st.Pix,
 	}
+	clear(st.MfMvs)
 	for i := 0; i < n; i++ {
 		st.MfRefFrames[i] = refNone
 		for list := 0; list < 2; list++ {
@@ -312,4 +349,29 @@ func (f *Frame) State() *FrameState {
 		copy(st.SegmentIDs, f.segIDs)
 	}
 	return st
+}
+
+// grow returns s resized to n elements, reusing its array when it can.
+func grow[T any](s []T, n int) []T {
+	if cap(s) >= n {
+		return s[:n]
+	}
+	return make([]T, n)
+}
+
+// StorePixels saves the post-filter picture src (numPlanes planes) as the
+// samples of the reference, reusing the arrays it holds.
+func (st *FrameState) StorePixels(src *[3]postfilter.Plane, numPlanes int) {
+	for p := 0; p < 3; p++ {
+		if p >= numPlanes {
+			st.Pix[p], st.Stride[p] = st.Pix[p][:0], 0
+			continue
+		}
+		pl := &src[p]
+		st.Stride[p] = pl.W
+		st.Pix[p] = grow(st.Pix[p], pl.W*pl.H)
+		for y := 0; y < pl.H; y++ {
+			copy(st.Pix[p][y*pl.W:(y+1)*pl.W], pl.Pix[y*pl.Stride:y*pl.Stride+pl.W])
+		}
+	}
 }

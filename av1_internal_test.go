@@ -37,18 +37,6 @@ func TestKeyFrameDecodes(t *testing.T) {
 	}
 }
 
-func TestSupported(t *testing.T) {
-	if err := supported(&header.FrameHeader{FrameIsIntra: true}); err != nil {
-		t.Fatal(err)
-	}
-	if err := supported(&header.FrameHeader{ShowExistingFrame: true, FrameIsIntra: true}); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("show_existing_frame: %v", err)
-	}
-	if err := supported(&header.FrameHeader{}); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("inter frame: %v", err)
-	}
-}
-
 // hooked decodes the key frame with a hook that edits the frame header at one
 // point of its life.
 func hooked(t *testing.T, point string, edit func(*header.FrameHeader)) ([]Picture, error) {

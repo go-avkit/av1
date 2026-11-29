@@ -170,32 +170,17 @@ func TestFilmGrainIsApplied(t *testing.T) {
 	}
 }
 
-func TestInterFrameIsUnsupported(t *testing.T) {
-	tus, _ := loadVector(t, "av1-1-b8-23-film_grain-50")
-	var d av1.Decoder
-	if _, err := d.Decode(tus[0]); err != nil {
-		t.Fatal(err)
-	}
-	pics, err := d.Decode(tus[1])
-	if !errors.Is(err, av1.ErrUnsupported) {
-		t.Fatalf("got %v, want ErrUnsupported", err)
-	}
-	if len(pics) != 0 {
-		t.Fatalf("%d pictures with an error", len(pics))
-	}
-}
-
 // TestOperatingPointDropsLayers: av1-1-b8-22-svc-L1T2 has two temporal layers;
 // the second temporal unit belongs to the enhancement layer, so operating
-// point 1 (the base layer alone) drops it where operating point 0 refuses it.
+// point 1 (the base layer alone) drops it where operating point 0 decodes it.
 func TestOperatingPointDropsLayers(t *testing.T) {
 	tus, _ := loadVector(t, "av1-1-b8-22-svc-L1T2")
 	var all av1.Decoder
 	if _, err := all.Decode(tus[0]); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := all.Decode(tus[1]); !errors.Is(err, av1.ErrUnsupported) {
-		t.Fatalf("operating point 0: %v", err)
+	if pics, err := all.Decode(tus[1]); err != nil || len(pics) != 1 {
+		t.Fatalf("operating point 0: %d pictures, %v", len(pics), err)
 	}
 	base := av1.Decoder{OperatingPoint: 1}
 	if _, err := base.Decode(tus[0]); err != nil {

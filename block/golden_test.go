@@ -223,6 +223,12 @@ func runVectorFrames(t *testing.T, data []byte, g *s1Golden, bad func(string, ..
 			}
 		}
 		st := fs.frame.State()
+		// The syntax goldens carry no pictures: references predict from grey
+		// planes, which exercises the same syntax.
+		for p := range st.Pix {
+			st.Stride[p] = st.UpscaledWidth
+			st.Pix[p] = make([]uint16, st.UpscaledWidth*st.FrameHeight)
+		}
 		for i := 0; i < 8; i++ {
 			if fs.fh.RefreshFrameFlags&(1<<i) != 0 {
 				c := final

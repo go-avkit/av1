@@ -60,6 +60,13 @@ func synthInter(v byte, miCols, miRows int, data []byte) (*header.SequenceHeader
 			st.MfMvs[j] = Mv{int32(next()*8 - 1000), int32(next()*8 - 1000)}
 			st.SegmentIDs[j] = uint8(next() & 7)
 		}
+		for p := range st.Pix {
+			st.Stride[p] = miCols * 4
+			st.Pix[p] = make([]uint16, miCols*4*miRows*4)
+			for j := range st.Pix[p] {
+				st.Pix[p][j] = uint16(next())
+			}
+		}
 		slots[i] = st
 	}
 	return seq, fh, slots

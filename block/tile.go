@@ -73,6 +73,8 @@ type blk struct {
 	interintraMode                int
 	wedgeIndex, wedgeSign         int
 	maskType                      int
+	localWarp                     [6]int32 // LocalWarpParams
+	localValid                    bool
 	aboveRef, leftRef             [2]int
 }
 
@@ -104,6 +106,7 @@ type tile struct {
 
 	f  *Frame
 	ms mvStack
+	is *interScratch
 	// aboveSegPred and leftSegPred are AboveSegPredContext and
 	// LeftSegPredContext, indexed by absolute mi column and row.
 	aboveSegPred, leftSegPred []uint8
@@ -524,6 +527,8 @@ func (t *tile) decodeBlock(r, c, size int) error {
 	}
 	if b.useIntrabc {
 		t.predictIntrabc()
+	} else if b.isInter {
+		t.computePrediction()
 	}
 	return t.residual()
 }
