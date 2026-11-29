@@ -77,7 +77,7 @@ func FuzzDecodeTile(f *testing.F) {
 	f.Add(byte(0), []byte{})
 	f.Add(byte(0), []byte{0xff, 0xff})
 	f.Fuzz(func(t *testing.T, v byte, data []byte) {
-		for i, dim := range [][2]int{{16, 16}, {37, 21}, {1, 1}, {33, 70}, {16, 16}, {37, 21}} {
+		for i, dim := range [][2]int{{16, 16}, {37, 21}, {1, 1}, {33, 70}, {16, 16}, {37, 21}, {40, 37}} {
 			seq, fh := synth(v, dim[0], dim[1])
 			seq.EnableIntraEdgeFilter = true
 			switch {
@@ -88,6 +88,9 @@ func FuzzDecodeTile(f *testing.F) {
 						fh.SegQMLevel[p][s] = (int(v) + p + s) % 16
 					}
 				}
+			case i == 6: // intra block copy: prediction from the frame itself
+				fh.AllowScreenContentTools, fh.AllowIntrabc = true, true
+				fh.Lr.Type = [3]uint8{}
 			case i == 5: // lossless: the Walsh-Hadamard path
 				fh.Quant.BaseQIdx = 0
 				fh.CodedLossless = true

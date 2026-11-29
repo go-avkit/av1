@@ -77,7 +77,8 @@ size, symbol count, bits consumed and the end-of-frame CDF hash against the
 reference decoder; all 242 match. `FuzzDecodeTile` and `FuzzDecodeInter`
 (corpora committed) check that no input makes the tile parser panic.
 
-S2 (intra reconstruction) is released as v0.3.0. `recon` has the dequantiser
+S2 (intra reconstruction) is released as v0.3.0, completed by v0.3.1 (intra block
+copy prediction). `recon` has the dequantiser
 (7.12.3, with quantiser matrices), every inverse transform (7.13: DCT 4 to 64,
 ADST 4/8/16, identity, Walsh-Hadamard for lossless), the intra predictors
 (7.11.2: DC, Paeth, smooth, directional with the edge filter, corner filter and
@@ -90,10 +91,12 @@ filter.
 
 `TestIntraReconGoldens` hashes the planes of the 283 key and intra-only frames
 of the 242 vectors (and the superblocks, where the golden lists them), and compares them
-with the reference decoder run with its loop filters off: all match except the
-two frames of `av1-1-b8-16-intra_only-intrabc-extreme-dv`, which needs intra
-block copy prediction (7.11.3) and is listed in `block/testdata/pending_recon.txt`.
-Inter prediction and the loop filters come in later stages; the code is scalar,
+with the reference decoder run with its loop filters off: **all 283 match**.
+v0.3.0 left the two frames of `av1-1-b8-16-intra_only-intrabc-extreme-dv` pending;
+v0.3.1 predicts intra block copy blocks (7.11.3 with the current frame as the
+reference, bilinear filter, non-compound rounding), checked against a literal
+transcription of 7.11.3.3 and 7.11.3.4, and `block/testdata/pending_recon.txt`
+is empty. `recon.Inverse2D` no longer allocates. Inter prediction and the loop filters come in later stages; the code is scalar,
 SIMD kernels follow.
 
 ## License
