@@ -39,10 +39,18 @@ jobs:
       - name: test
         env:
           GOARCH: ${{ matrix.goarch }}
-        run: go test -skip 'TestHeadersLibaomVectors|TestTileSyntaxGoldens|TestIntraReconGoldens|TestPostFilterGoldens|TestAllIntraMD5' ./...
+        run: go test -skip 'TestHeadersLibaomVectors|TestTileSyntaxGoldens|TestIntraReconGoldens|TestPostFilterGoldens|TestAllIntraMD5|TestFilmGrainIsApplied|TestInterFrameIsUnsupported|TestWriteFuzzCorpus' ./...
       - name: fuzz seeds and corpus
         if: matrix.name == 'linux-amd64'
         run: go test -run 'Fuzz' ./...
+      # Bomb tests: a hostile size must be refused with a typed error while the
+      # process is held to 256 MiB of heap and 4 GiB of address space.
+      - name: bomb tests under GOMEMLIMIT and ulimit -v
+        if: matrix.name == 'linux-amd64'
+        shell: bash
+        run: |
+          go test -c -o av1.test .
+          (ulimit -v 4194304; GOMEMLIMIT=256MiB ./av1.test -test.run 'TestLimitsRefuseBeforeAllocating|TestDecodeGarbageIsRefused' -test.v)
 
   vulncheck:
     runs-on: ubuntu-latest

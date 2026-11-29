@@ -179,3 +179,66 @@ func TestPipelineNoAllocs(t *testing.T) {
 		}
 	}
 }
+
+// FuzzPipeline runs the whole chain, superres and every restoration type
+// included, on arbitrary samples and parameters inside their legal ranges. It
+// must not panic and must keep every output sample within the bit depth.
+func FuzzPipeline(f *testing.F) {
+	f.Add([]byte{1, 0, 10, 3, 0, 0, 0, 0, 0, 0, 0, 100, 200, 50})
+	f.Add([]byte{0, 2, 63, 15, 9, 31, 7, 3, 1, 2, 3, 4, 5, 6, 7, 8})
+	f.Add([]byte{1, 1, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255})
+	f.Fuzz(func(t *testing.T, data []byte) {
+		if len(data) < 10 {
+			return
+		}
+		superres := data[0]&1 == 1
+		bd := []int{8, 10, 12}[int(data[1])%3]
+		seq, fh, in, curr := pipelineFrame(superres)
+		seq.Color.BitDepth = bd
+		fh.LF.Level[0], fh.LF.Level[1] = int(data[2])%64, int(data[2]>>2)%64
+		fh.LF.Level[2], fh.LF.Level[3] = int(data[2])%64, int(data[2])%64
+		set := data[3] % 16
+		xqd := [2]int8{int8(int(data[4])%128 - 96), int8(int(data[5])%128 - 32)}
+		w := [2][3]int8{{int8(int(data[6])%16 - 5), int8(int(data[7])%32 - 23), int8(int(data[8])%128 - 17)}, {3, -7, 12}}
+		for p := range in.LR {
+			for i := range in.LR[p].Units {
+				if p == 2 {
+					in.LR[p].Units[i] = LRUnit{Type: header.RestoreSgrproj, SgrSet: set, SgrXqd: xqd}
+				} else {
+					in.LR[p].Units[i] = LRUnit{Type: header.RestoreWiener, Wiener: w}
+				}
+			}
+		}
+		maxv := uint16(1)<<uint(bd) - 1
+		rest := data[9:]
+		for p := range curr {
+			for i := range curr[p].Pix {
+				curr[p].Pix[i] = 0
+			}
+			for y := 0; y < curr[p].H; y++ {
+				for x := 0; x < curr[p].W; x++ {
+					v := uint16(rest[(y*curr[p].W+x)%max(len(rest), 1)]) * 17
+					curr[p].Pix[y*curr[p].Stride+x] = v & maxv
+					if len(rest) > 0 && rest[0]&0x80 != 0 && (x+y)&1 == 0 {
+						curr[p].Pix[y*curr[p].Stride+x] = maxv
+					}
+				}
+			}
+		}
+		var pl Pipeline
+		res, err := pl.Run(seq, fh, in, curr, nil)
+		if err != nil {
+			return
+		}
+		for p := 0; p < 3; p++ {
+			o := res.Output[p]
+			for y := 0; y < o.H; y++ {
+				for _, v := range o.Pix[y*o.Stride : y*o.Stride+o.W] {
+					if v > maxv {
+						t.Fatalf("plane %d sample %d beyond %d bits", p, v, bd)
+					}
+				}
+			}
+		}
+	})
+}

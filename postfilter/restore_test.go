@@ -225,6 +225,43 @@ func TestSgrFlatPlane(t *testing.T) {
 	}
 }
 
+// TestSgrExtremeRange puts a 0 half beside a bdMax half, where the box sums
+// and their products are largest (spec/kernels-S4.md section 5.2): far from
+// the edge each half must stay flat, which a 32-bit overflow would break.
+func TestSgrExtremeRange(t *testing.T) {
+	for _, bd := range []int{8, 10, 12} {
+		bdMax := 1<<uint(bd) - 1
+		f := Format{NumPlanes: 1, BitDepth: bd}
+		fh, in := lrSetup(64, 32, f, [3]int{64}, [3]uint8{header.RestoreSgrproj})
+		for set := 0; set < 16; set++ {
+			in.LR[0].Units[0] = LRUnit{Type: header.RestoreSgrproj, SgrSet: uint8(set), SgrXqd: [2]int8{-96, 31}}
+			a := newPlanes(f, fh, func(p, y, x int) int {
+				if x < 32 {
+					return 0
+				}
+				return bdMax
+			})
+			out := newPlanes(f, fh, func(p, y, x int) int { return 0 })
+			var r Restorer
+			r.Restore(fh, f, in, a, a, out)
+			for y := 0; y < 32; y++ {
+				for x := 0; x < 64; x++ {
+					v := int(out[0].Pix[y*out[0].Stride+x])
+					if v < 0 || v > bdMax {
+						t.Fatalf("bd %d set %d (%d,%d): %d out of range", bd, set, y, x, v)
+					}
+					switch {
+					case x < 24 && v > bdMax/64:
+						t.Fatalf("bd %d set %d (%d,%d): %d in the 0 half", bd, set, y, x, v)
+					case x >= 40 && v < bdMax-bdMax/64:
+						t.Fatalf("bd %d set %d (%d,%d): %d in the max half", bd, set, y, x, v)
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestRestoreNoAllocs(t *testing.T) {
 	f := Format{NumPlanes: 3, SubX: 1, SubY: 1, BitDepth: 8}
 	fh, in := lrSetup(80, 80, f, [3]int{64, 32, 32}, [3]uint8{header.RestoreSwitchable, header.RestoreSwitchable, header.RestoreSwitchable})
