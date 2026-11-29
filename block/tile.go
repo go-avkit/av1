@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-avkit/av1/entropy"
 	"github.com/go-avkit/av1/header"
+	"github.com/go-avkit/av1/postfilter"
 	"github.com/go-avkit/av1/recon"
 )
 
@@ -513,6 +514,7 @@ func (t *tile) decodeBlock(r, c, size int) error {
 					t.f.mvs[2*i], t.f.mvs[2*i+1] = b.mv[0], mv1
 				}
 				t.f.segIDs[i] = uint8(b.segID)
+				t.recordInfo(i)
 			}
 		}
 	}
@@ -520,6 +522,29 @@ func (t *tile) decodeBlock(r, c, size int) error {
 		t.predictIntrabc()
 	}
 	return t.residual()
+}
+
+// recordInfo stores, for mode info position i of the current block, the
+// values the post-filters read (MiSizes, Skips, RefFrames, YModes, SegmentIds,
+// DeltaLFs).
+func (t *tile) recordInfo(i int) {
+	in, b := t.f.info, &t.b
+	in.Skip[i] = b.skip
+	in.Intra[i] = b.refFrame[0] <= header.IntraFrame
+	in.RefFrame[i] = int8(b.refFrame[0])
+	if b.isInter && b.yMode >= NEARESTMV && b.yMode != GLOBALMV && b.yMode != GLOBAL_GLOBALMV {
+		in.ModeType[i] = 1
+	} else {
+		in.ModeType[i] = 0
+	}
+	in.SegID[i] = uint8(b.segID)
+	for k := range in.DeltaLF[i] {
+		in.DeltaLF[i][k] = int8(t.deltaLF[k])
+	}
+	for k := 0; k < 2; k++ {
+		rs := t.planeResidualSize(b.size, k)
+		in.BlockW4[k][i], in.BlockH4[k][i] = uint8(Num4x4BlocksWide[rs]), uint8(Num4x4BlocksHigh[rs])
+	}
 }
 
 func b2u(b bool) uint8 {
@@ -705,6 +730,14 @@ func (t *tile) readSkip() {
 	b.skip = t.d.Symbol(t.cdf.Skip[ctx][:]) != 0
 }
 
+// cdefInfo returns the frame's side information, or nil outside a frame.
+func (t *tile) cdefInfo() *postfilter.Info {
+	if t.f == nil {
+		return nil
+	}
+	return t.f.info
+}
+
 func (t *tile) readCdef() {
 	b := &t.b
 	if b.skip || t.fh.CodedLossless || !t.seq.EnableCdef || t.fh.AllowIntrabc {
@@ -719,6 +752,9 @@ func (t *tile) readCdef() {
 	for i := r; i < r+h4; i += 16 {
 		for j := c; j < c+w4; j += 16 {
 			t.cdefIdx[(i>>4)&1][(j>>4)&1] = v
+			if in := t.cdefInfo(); in != nil && i < t.miRows && j < t.miCols {
+				in.CdefIdx[(i>>4)*in.CdefStride+(j>>4)] = int8(v)
+			}
 		}
 	}
 }
