@@ -67,9 +67,6 @@ func Extract(lines []string, name string, fixes ...Fix) (*Table, error) {
 	for i := start; i < len(lines); i++ {
 		sb.WriteString(lines[i])
 		sb.WriteByte('\n')
-		if i-start > 3000 {
-			return nil, fmt.Errorf("tabgen: table %s unterminated", name)
-		}
 		s := sb.String()
 		eq := strings.Index(s, "=")
 		if eq < 0 {
@@ -136,9 +133,6 @@ func parseNode(s string, i int) (*node, int, error) {
 		switch c := s[i]; c {
 		case '{':
 			ch, j, err := parseNode(s, i+1)
-			if err != nil {
-				return nil, 0, err
-			}
 			if err != nil {
 				return nil, 0, err
 			}

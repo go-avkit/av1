@@ -4,6 +4,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 const sample = `
@@ -54,6 +55,41 @@ func TestExtractRefusals(t *testing.T) {
 	}
 	if _, err := Extract(Lines("nothing"), "A"); err == nil {
 		t.Fatal("missing table accepted")
+	}
+}
+
+// within fails the test, instead of hanging it, when f does not return.
+func within(t *testing.T, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { f(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("did not return")
+	}
+}
+
+func TestExtractNestedRefusals(t *testing.T) {
+	within(t, func() {
+		if _, err := Extract(Lines("  A[2][2] = { {1 2}, {3, 4} }"), "A"); err == nil {
+			t.Error("two elements without a comma accepted in a nested row")
+		}
+	})
+	within(t, func() {
+		if _, err := Extract(Lines("  A[2][2] = { {1, 2}, {3, 4} }"), "A"); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+func TestExtractBoundsUnterminated(t *testing.T) {
+	// A declaration whose braces never close is refused after the line bound,
+	// with the bound's own message.
+	src := "  A[2] = { 1,\n" + strings.Repeat("2,\n", 3100)
+	_, err := Extract(Lines(src), "A")
+	if err == nil || !strings.Contains(err.Error(), "unterminated") {
+		t.Fatalf("got %v", err)
 	}
 }
 

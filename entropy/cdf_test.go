@@ -53,6 +53,20 @@ func TestClearCountersAndHash(t *testing.T) {
 	}
 }
 
+func TestHashIgnoresTileIntraFrameYMode(t *testing.T) {
+	var c CDFs
+	c.InitDefaults(100)
+	h := c.Hash(true)
+	c.IntraFrameYMode[0][0][0] ^= 1
+	if c.Hash(true) != h {
+		t.Fatal("the per-tile intra-frame y-mode table is hashed")
+	}
+	c.ResetTile()
+	if c.IntraFrameYMode != DefaultIntraFrameYModeCdf {
+		t.Fatal("ResetTile did not restore the default")
+	}
+}
+
 func hashOf(q int, withCounters bool) string {
 	var c CDFs
 	c.InitDefaults(q)

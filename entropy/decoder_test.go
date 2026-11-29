@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math/rand"
 	"testing"
+	"time"
 )
 
 // specDecoder is a literal port of specification 8.2 (bit-at-a-time), the
@@ -200,6 +201,25 @@ func TestExitOverreadAndPadding(t *testing.T) {
 	}
 	if err := d.Exit(false); err != nil {
 		t.Fatalf("lenient exit: %v", err)
+	}
+}
+
+func TestGolombRefusesLongZeroRun(t *testing.T) {
+	// An all-zero tile decodes as zero bits forever: Golomb must refuse, and
+	// must return rather than loop.
+	var d Decoder
+	if err := d.Init(make([]byte, 64), true); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { _, err := d.Golomb(); done <- err }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrGolomb) {
+			t.Fatalf("got %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Golomb did not return")
 	}
 }
 
