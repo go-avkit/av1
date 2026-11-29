@@ -107,10 +107,8 @@ func balanced(body string) (closed, ok bool) {
 }
 
 func parse(body string) (*node, error) {
+	// Extract only parses a body in which balanced saw an opening brace.
 	i := strings.Index(body, "{")
-	if i < 0 {
-		return nil, fmt.Errorf("no body")
-	}
 	n, _, err := parseNode(body, i+1)
 	return n, err
 }
@@ -132,9 +130,9 @@ func parseNode(s string, i int) (*node, int, error) {
 	for i < len(s) {
 		switch c := s[i]; c {
 		case '{':
-			ch, j, err := parseNode(s, i+1)
-			if err != nil {
-				return nil, 0, err
+			ch, j, cerr := parseNode(s, i+1)
+			if cerr != nil {
+				return nil, 0, cerr
 			}
 			n.children = append(n.children, ch)
 			i = j

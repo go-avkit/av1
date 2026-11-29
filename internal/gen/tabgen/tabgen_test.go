@@ -93,6 +93,19 @@ func TestExtractBoundsUnterminated(t *testing.T) {
 	}
 }
 
+func TestFixMustMatchExactlyOnce(t *testing.T) {
+	src := "  A[3] = { 1 2, 3 }"
+	if _, err := Extract(Lines(src), "A", Fix{Old: `1 2`, New: `1, 2`}); err != nil {
+		t.Fatalf("a fix matching once: %v", err)
+	}
+	if _, err := Extract(Lines(src), "A", Fix{Old: `9 9`, New: `9, 9`}); err == nil || !strings.Contains(err.Error(), "matches 0 times") {
+		t.Fatalf("a fix matching never: %v", err)
+	}
+	if _, err := Extract(Lines("  A[4] = { 1 2, 1 2 }"), "A", Fix{Old: `1 2`, New: `1, 2`}); err == nil || !strings.Contains(err.Error(), "matches 2 times") {
+		t.Fatalf("a fix matching twice: %v", err)
+	}
+}
+
 func TestEmit(t *testing.T) {
 	tb := &Table{Name: "Default_X_Cdf", Dims: []int{2, 2}, Elems: []string{"1", "2", "3", "4"}}
 	got := Emit(tb, "uint16")
