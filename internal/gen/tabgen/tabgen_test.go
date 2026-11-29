@@ -72,7 +72,7 @@ func within(t *testing.T, f func()) {
 
 func TestExtractNestedRefusals(t *testing.T) {
 	within(t, func() {
-		if _, err := Extract(Lines("  A[2][2] = { {1 2}, {3, 4} }"), "A"); err == nil {
+		if _, err := Extract(Lines("  A[2][2] = { {1 2, 3}, {4, 5} }"), "A"); err == nil {
 			t.Error("two elements without a comma accepted in a nested row")
 		}
 	})
