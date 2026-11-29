@@ -56,6 +56,25 @@ Known limits of the oracle:
 
 S0 OBU and headers is released as v0.1.0. Stages S1-S8 add the pixel pipeline.
 
+S1 (entropy and block syntax) is in progress. Done: `entropy` has the symbol
+decoder (checked against a literal port of specification 8.2 and fuzzed), the
+default CDF tables and the `CDFs` frame context, all generated from the
+specification text by `internal/gen/gentables`. `block` has the constants,
+the lookup and scan tables and the tile syntax of **intra frames** (key and
+intra-only: partition, intra mode info, palette, loop restoration units,
+transform size and type, coefficients). `block.DecodeTile` returns the symbol
+count, the bits consumed and the adapted CDFs of a tile.
+
+**Limit: inter frames and intra block copy are not parsed yet** (they need the
+motion vector stack, 7.10.2); `DecodeTile` returns `block.ErrUnsupported` for
+them, and S1 stays open until they are. `TestTileSyntaxGoldens` checks, for
+every intra frame of the 242 vectors, the tile size, symbol count, bits consumed
+and the end-of-frame CDF hash against the reference decoder; the vectors that
+also hold inter frames are listed in `block/testdata/pending_inter.txt`, and the
+test fails if one of them starts decoding without being removed from the list.
+`FuzzDecodeTile` (corpus committed) checks that no input makes the tile parser
+panic.
+
 ## License
 
 See `LICENSE` and `PATENTS`.
