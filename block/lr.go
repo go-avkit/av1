@@ -14,9 +14,9 @@ func round2(x, n int) int {
 }
 
 // readLR is read_lr (5.11.57), run per superblock before decode_partition.
-func (t *tile) readLR(r, c, bSize int) error {
+func (t *tile) readLR(r, c, bSize int) {
 	if t.fh.AllowIntrabc {
-		return nil
+		return
 	}
 	w, h := Num4x4BlocksWide[bSize], Num4x4BlocksHigh[bSize]
 	for plane := 0; plane < t.numPlanes; plane++ {
@@ -45,7 +45,6 @@ func (t *tile) readLR(r, c, bSize int) error {
 			}
 		}
 	}
-	return nil
 }
 
 // readLRUnit is read_lr_unit (5.11.58). The unit's parameters are not needed
@@ -92,8 +91,13 @@ func (t *tile) readLRUnit(plane int) {
 
 // subexpRef is decode_signed_subexp_with_ref_bool.
 func (t *tile) subexpRef(low, high, k, r int) int {
+	return signedSubexp(low, high, r, t.subexpBool(high-low, k))
+}
+
+// signedSubexp maps the subexponential code v to a value in [low, high)
+// recentred on the reference r (decode_unsigned_subexp_with_ref_bool plus low).
+func signedSubexp(low, high, r, v int) int {
 	mx, rr := high-low, r-low
-	v := t.subexpBool(mx, k)
 	if (rr << 1) <= mx {
 		return inverseRecenter(rr, v) + low
 	}

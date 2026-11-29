@@ -21,7 +21,7 @@ func (l *lcg) byte() byte {
 
 func TestMvReadSites(t *testing.T) {
 	r := lcg(7)
-	var sawClass0, sawClassN, sawNoHP int
+	var sawClass0, sawClassN, sawNoHP, sawNeg, sawPos int
 	for n := 0; n < 600; n++ {
 		data := make([]byte, 32)
 		for i := range data {
@@ -37,6 +37,21 @@ func TestMvReadSites(t *testing.T) {
 		c.InitDefaults(0)
 		mag := readMvComponent(&d, &c, 0, 1, false, allowHP)
 		abs := max(mag, -mag)
+		// mv_sign is the first symbol read; it decides the sign.
+		var d2 entropy.Decoder
+		if err := d2.Init(data, false); err != nil {
+			t.Fatal(err)
+		}
+		var fresh entropy.CDFs
+		fresh.InitDefaults(0)
+		if neg := d2.Symbol(fresh.MvSign[0][1][:]) != 0; neg != (mag < 0) {
+			t.Fatalf("mv_sign %v but magnitude %d", neg, mag)
+		}
+		if mag < 0 {
+			sawNeg++
+		} else {
+			sawPos++
+		}
 		classN := abs >= 17 // class 0 gives at most 16
 		if c.MvSign[0][1] == def.MvSign[0][1] {
 			t.Fatal("mv_sign did not adapt MvSign")
@@ -60,6 +75,9 @@ func TestMvReadSites(t *testing.T) {
 		default:
 			sawClass0++
 		}
+	}
+	if sawNeg == 0 || sawPos == 0 {
+		t.Fatalf("signs not both seen: neg %d pos %d", sawNeg, sawPos)
 	}
 	if sawClass0 == 0 || sawClassN == 0 || sawNoHP == 0 {
 		t.Fatalf("paths not all seen: class0 %d classN %d no-hp %d", sawClass0, sawClassN, sawNoHP)

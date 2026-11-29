@@ -116,7 +116,17 @@ func loadPending() map[string]bool {
 	return m
 }
 
+// tilesDecoded counts the tiles the goldens actually ran through DecodeTile,
+// so that a vacuous pass (no tile reached) fails.
+var tilesDecoded, symTotal int
+
 func TestTileSyntaxGoldens(t *testing.T) {
+	defer func() {
+		t.Logf("tiles decoded %d symbols %d", tilesDecoded, symTotal)
+		if tilesDecoded < 100 {
+			t.Errorf("only %d tiles reached DecodeTile: the goldens checked nothing", tilesDecoded)
+		}
+	}()
 	root := cleanroomDir()
 	files, err := filepath.Glob(filepath.Join(root, "goldens", "s1", "*.json"))
 	if err != nil || len(files) != 242 {
@@ -277,6 +287,8 @@ func runVector(t *testing.T, data []byte, g *s1Golden) (unsupported int) {
 				if gt == nil {
 					t.Fatalf("frame %d: no golden for tile %d", fs.index, td.TileNum)
 				}
+				tilesDecoded++
+				symTotal += gt.Symbols
 				c := fs.base
 				c.ResetTile()
 				st, err := block.DecodeTile(fs.seq, fs.fh, td.TileNum, o.Payload[td.Offset:td.Offset+td.Size], &c)

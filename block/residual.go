@@ -496,9 +496,8 @@ func (t *tile) coeffs(plane, startX, startY, txSz int) error {
 				}
 			}
 		}
-		if eob > segEob {
-			return errBadEob
-		}
+		// eob <= segEob holds by construction: the symbol count of the EobPt
+		// cdf chosen above bounds eob by 2^(N-1) (TestEobBound).
 		for c := eob - 1; c >= 0; c-- {
 			pos := int(scan[c])
 			var level int

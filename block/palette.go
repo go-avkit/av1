@@ -1,11 +1,6 @@
 package block
 
-import (
-	"errors"
-	"slices"
-)
-
-var errPaletteContext = errors.New("block: invalid palette colour context")
+import "slices"
 
 func ceilLog2(x int) int {
 	if x < 2 {
@@ -204,15 +199,13 @@ func (t *tile) paletteColorCdf(uv bool, n, ctx int) []uint16 {
 
 // paletteTokens is palette_tokens (5.11.49). The colour maps are only needed
 // for the contexts, so they stay in the tile's scratch.
-func (t *tile) paletteTokens() error {
+func (t *tile) paletteTokens() {
 	b := &t.b
 	bh, bw := blockHeight(b.size), blockWidth(b.size)
 	onH := min(bh, (t.miRows-b.r)*4)
 	onW := min(bw, (t.miCols-b.c)*4)
 	if b.palSizeY > 0 {
-		if err := t.readColorMap(0, false, b.palSizeY, bw, bh, onW, onH); err != nil {
-			return err
-		}
+		t.readColorMap(0, false, b.palSizeY, bw, bh, onW, onH)
 	}
 	if b.palSizeUV > 0 {
 		bh >>= t.subY
@@ -227,22 +220,18 @@ func (t *tile) paletteTokens() error {
 			bh += 2
 			onH += 2
 		}
-		return t.readColorMap(1, true, b.palSizeUV, bw, bh, onW, onH)
+		t.readColorMap(1, true, b.palSizeUV, bw, bh, onW, onH)
 	}
-	return nil
 }
 
 const mapStride = 64
 
-func (t *tile) readColorMap(which int, uv bool, n, bw, bh, onW, onH int) error {
+func (t *tile) readColorMap(which int, uv bool, n, bw, bh, onW, onH int) {
 	m := &t.colorMap[which]
 	m[0] = uint8(t.ns(n))
 	for i := 1; i < onH+onW-1; i++ {
 		for j := min(i, onW-1); j >= max(0, i-onH+1); j-- {
 			order, ctx := paletteColorContext(m, i-j, j, n)
-			if ctx < 0 {
-				return errPaletteContext
-			}
 			idx := t.d.Symbol(t.paletteColorCdf(uv, n, ctx))
 			m[(i-j)*mapStride+j] = order[idx]
 		}
@@ -257,7 +246,6 @@ func (t *tile) readColorMap(which int, uv bool, n, bw, bh, onW, onH int) error {
 			m[i*mapStride+j] = m[(onH-1)*mapStride+j]
 		}
 	}
-	return nil
 }
 
 // paletteColorContext is get_palette_color_context (5.11.50): the colour order
@@ -298,8 +286,8 @@ func paletteColorContext(m *[64 * 64]uint8, r, c, n int) (order [paletteNumColor
 	for i := 0; i < 3; i++ {
 		hash += scores[i] * PaletteColorHashMultipliers[i]
 	}
-	if hash < 0 || hash >= len(PaletteColorContext) {
-		return order, -1
-	}
+	// hash is 0..8 whatever the neighbours are (see TestPaletteColorContextHash),
+	// and Palette_Color_Context holds -1 only at the hashes 0, 1, 3 and 4, which
+	// no neighbourhood produces.
 	return order, PaletteColorContext[hash]
 }

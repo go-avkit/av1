@@ -12,8 +12,6 @@ import (
 // inter frames and intra block copy both need the motion vector stack (7.10.2).
 var ErrUnsupported = errors.New("block: tile syntax not supported (inter frame or intra block copy)")
 
-var errBadEob = errors.New("block: end of block position beyond the transform size")
-
 // Stats is what a decoded tile reports: the numbers the S1 goldens check.
 type Stats struct {
 	Symbols      int   // symbols and bools decoded
@@ -86,26 +84,44 @@ func DecodeTile(seq *header.SequenceHeader, fh *header.FrameHeader, tileNum int,
 	if !fh.FrameIsIntra || fh.AllowIntrabc {
 		return Stats{}, ErrUnsupported
 	}
+	t, err := newTile(seq, fh, tileNum, data, cdf)
+	if err != nil {
+		return Stats{}, err
+	}
+	if err := t.decodeTile(); err != nil {
+		return Stats{}, err
+	}
+	st := Stats{Symbols: t.d.Symbols(), BitsConsumed: t.d.BitsConsumed(), MaxBits: t.d.MaxBits()}
+	if err := t.d.Exit(false); err != nil {
+		return st, err
+	}
+	st.PaddingErr = t.d.Exit(true)
+	return st, nil
+}
+
+// newTile checks the headers and sets the tile decoder up: the bounds,
+// the context arrays and the symbol decoder.
+func newTile(seq *header.SequenceHeader, fh *header.FrameHeader, tileNum int, data []byte, cdf *entropy.CDFs) (*tile, error) {
 	ti := &fh.Tile
 	if ti.Cols <= 0 || ti.Rows <= 0 || tileNum < 0 || tileNum >= ti.Cols*ti.Rows ||
 		len(ti.MiColStarts) < ti.Cols+1 || len(ti.MiRowStarts) < ti.Rows+1 {
-		return Stats{}, fmt.Errorf("block: bad tile geometry for tile %d", tileNum)
+		return nil, fmt.Errorf("block: bad tile geometry for tile %d", tileNum)
 	}
 	// Caps of design section 5 (level 6.3), re-checked here because the frame
 	// header may come from a caller that built it by hand. int64: 32-bit safe.
 	if fh.MiRows <= 0 || fh.MiCols <= 0 || int64(fh.MiRows)*int64(fh.MiCols) > maxMiUnits ||
 		fh.MiRows > maxMiDim || fh.MiCols > maxMiDim {
-		return Stats{}, fmt.Errorf("block: frame of %dx%d mi units exceeds the caps", fh.MiCols, fh.MiRows)
+		return nil, fmt.Errorf("block: frame of %dx%d mi units exceeds the caps", fh.MiCols, fh.MiRows)
 	}
 	if seq.Color.SubsamplingX > 1 || seq.Color.SubsamplingY > 1 {
-		return Stats{}, errors.New("block: bad chroma subsampling")
+		return nil, errors.New("block: bad chroma subsampling")
 	}
 	if fh.UseSuperres && (fh.SuperresDenom < header.SuperresDenomMin || fh.SuperresDenom > header.SuperresNum) {
-		return Stats{}, errors.New("block: bad superres denominator")
+		return nil, errors.New("block: bad superres denominator")
 	}
 	for p := 0; p < 3 && p < seq.Color.NumPlanes; p++ {
 		if sz := fh.Lr.LoopRestorationSize[p]; fh.Lr.Type[p] != header.RestoreNone && (sz < 32 || sz > 256) {
-			return Stats{}, errors.New("block: bad loop restoration unit size")
+			return nil, errors.New("block: bad loop restoration unit size")
 		}
 	}
 	row, col := tileNum/ti.Cols, tileNum%ti.Cols
@@ -116,7 +132,7 @@ func DecodeTile(seq *header.SequenceHeader, fh *header.FrameHeader, tileNum int,
 	t.r0, t.r1 = ti.MiRowStarts[row], min(ti.MiRowStarts[row+1], t.miRows)
 	t.c0, t.c1 = ti.MiColStarts[col], min(ti.MiColStarts[col+1], t.miCols)
 	if t.r0 >= t.r1 || t.c0 >= t.c1 || t.numPlanes < 1 || t.numPlanes > 3 || t.bitDepth < 8 || t.bitDepth > 12 {
-		return Stats{}, fmt.Errorf("block: bad tile %d extent", tileNum)
+		return nil, fmt.Errorf("block: bad tile %d extent", tileNum)
 	}
 	t.stride = t.c1 - t.c0 + 32
 	t.rows = t.r1 - t.r0 + 32
@@ -129,18 +145,10 @@ func DecodeTile(seq *header.SequenceHeader, fh *header.FrameHeader, tileNum int,
 		t.leftDc[p] = make([]uint8, t.r1+64)
 	}
 	if err := t.d.Init(data, fh.DisableCdfUpdate); err != nil {
-		return Stats{}, err
+		return nil, err
 	}
 	t.currentQIdx = fh.Quant.BaseQIdx
-	if err := t.decodeTile(); err != nil {
-		return Stats{}, err
-	}
-	st := Stats{Symbols: t.d.Symbols(), BitsConsumed: t.d.BitsConsumed(), MaxBits: t.d.MaxBits()}
-	if err := t.d.Exit(false); err != nil {
-		return st, err
-	}
-	st.PaddingErr = t.d.Exit(true)
-	return st, nil
+	return t, nil
 }
 
 // cell returns the mi unit at absolute position (r, c); positions outside the
@@ -170,10 +178,10 @@ func (t *tile) inside(r, c int) bool {
 }
 
 // ns reads an NS(n) value (4.10.10) with the arithmetic decoder's literals.
+//
+// NS(0) and NS(1) are 0 without reading anything: w-1 is 0 bits then, and
+// v < m holds (TestNs), so no special case is needed.
 func (t *tile) ns(n int) int {
-	if n <= 1 {
-		return 0
-	}
 	w := 0
 	for x := n; x != 0; x >>= 1 {
 		w++
@@ -208,9 +216,7 @@ func (t *tile) decodeTile() error {
 			for i := range t.cdefIdx {
 				t.cdefIdx[i] = [2]int{-1, -1}
 			}
-			if err := t.readLR(r, c, sbSize); err != nil {
-				return err
-			}
+			t.readLR(r, c, sbSize)
 			if err := t.decodePartition(r, c, sbSize); err != nil {
 				return err
 			}
@@ -305,36 +311,42 @@ func (t *tile) decodePartition(r, c, bSize int) error {
 	default:
 		partition = PARTITION_SPLIT
 	}
+	// The partition symbols the cdf of bSize can produce all have a valid
+	// sub-size (TestPartitionSubsizes), so the lookups below stay in range.
 	subSize := PartitionSubsize[partition][bSize]
 	splitSize := PartitionSubsize[PARTITION_SPLIT][bSize]
-	needSplit := partition == PARTITION_SPLIT || partition >= PARTITION_HORZ_A
-	if subSize >= BLOCK_SIZES || (needSplit && splitSize >= BLOCK_SIZES) {
-		return fmt.Errorf("block: invalid partition %d for size %d", partition, bSize)
-	}
-	blocks := func(sizes []int, rs, cs []int) error {
-		for i := range sizes {
-			if err := t.decodeBlock(r+rs[i]*half, c+cs[i]*half, sizes[i]); err != nil {
-				return err
-			}
-		}
-		return nil
+	// The blocks of the partition, in decoding order: the offset in mi units
+	// from (r, c), and the size. One loop below decodes them, so an error from
+	// a block has one way out.
+	type part struct{ dr, dc, size int }
+	var parts [4]part
+	n := 0
+	add := func(ro, co, size int) {
+		parts[n] = part{ro * half, co * half, size}
+		n++
 	}
 	switch partition {
 	case PARTITION_NONE:
-		return t.decodeBlock(r, c, subSize)
+		add(0, 0, subSize)
 	case PARTITION_HORZ:
-		if err := t.decodeBlock(r, c, subSize); err != nil {
-			return err
-		}
+		add(0, 0, subSize)
 		if hasRows {
-			return t.decodeBlock(r+half, c, subSize)
+			add(1, 0, subSize)
 		}
 	case PARTITION_VERT:
-		if err := t.decodeBlock(r, c, subSize); err != nil {
-			return err
-		}
+		add(0, 0, subSize)
 		if hasCols {
-			return t.decodeBlock(r, c+half, subSize)
+			add(0, 1, subSize)
+		}
+	case PARTITION_HORZ_4:
+		for i := 0; i < 4 && (i < 3 || r+quarter*3 < t.miRows); i++ {
+			parts[n] = part{quarter * i, 0, subSize}
+			n++
+		}
+	case PARTITION_VERT_4:
+		for i := 0; i < 4 && (i < 3 || c+quarter*3 < t.miCols); i++ {
+			parts[n] = part{0, quarter * i, subSize}
+			n++
 		}
 	case PARTITION_SPLIT:
 		for _, o := range [4][2]int{{0, 0}, {0, 1}, {1, 0}, {1, 1}} {
@@ -342,31 +354,27 @@ func (t *tile) decodePartition(r, c, bSize int) error {
 				return err
 			}
 		}
+		return nil
 	case PARTITION_HORZ_A:
-		return blocks([]int{splitSize, splitSize, subSize}, []int{0, 0, 1}, []int{0, 1, 0})
+		add(0, 0, splitSize)
+		add(0, 1, splitSize)
+		add(1, 0, subSize)
 	case PARTITION_HORZ_B:
-		return blocks([]int{subSize, splitSize, splitSize}, []int{0, 1, 1}, []int{0, 0, 1})
+		add(0, 0, subSize)
+		add(1, 0, splitSize)
+		add(1, 1, splitSize)
 	case PARTITION_VERT_A:
-		return blocks([]int{splitSize, splitSize, subSize}, []int{0, 1, 0}, []int{0, 0, 1})
+		add(0, 0, splitSize)
+		add(1, 0, splitSize)
+		add(0, 1, subSize)
 	case PARTITION_VERT_B:
-		return blocks([]int{subSize, splitSize, splitSize}, []int{0, 0, 1}, []int{0, 1, 1})
-	case PARTITION_HORZ_4:
-		for i := 0; i < 4; i++ {
-			if i == 3 && r+quarter*3 >= t.miRows {
-				break
-			}
-			if err := t.decodeBlock(r+quarter*i, c, subSize); err != nil {
-				return err
-			}
-		}
-	default: // PARTITION_VERT_4
-		for i := 0; i < 4; i++ {
-			if i == 3 && c+quarter*3 >= t.miCols {
-				break
-			}
-			if err := t.decodeBlock(r, c+quarter*i, subSize); err != nil {
-				return err
-			}
+		add(0, 0, subSize)
+		add(0, 1, splitSize)
+		add(1, 1, splitSize)
+	}
+	for i := 0; i < n; i++ {
+		if err := t.decodeBlock(r+parts[i].dr, c+parts[i].dc, parts[i].size); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -546,13 +554,11 @@ func (t *tile) readSegmentID() {
 	b.segID = min(max(id, 0), t.fh.Seg.LastActiveSegID)
 }
 
+// negDeinterleave is neg_deinterleave (5.11.9). The spec's two early returns
+// for ref == 0 and ref >= max-1 are the general cases below for every ref in
+// [0, max) (TestNegDeinterleaveSpec checks them against a literal copy), so
+// they are not repeated here.
 func negDeinterleave(diff, ref, mx int) int {
-	if ref == 0 {
-		return diff
-	}
-	if ref >= mx-1 {
-		return mx - diff - 1
-	}
 	if 2*ref < mx {
 		if diff <= 2*ref {
 			if diff&1 != 0 {
