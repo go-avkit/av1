@@ -37,6 +37,9 @@ type Pipeline struct {
 	grain    Grain
 	bufs     [5][3][]uint16 // cdef, upscaled cdef, upscaled curr, lr, output
 	planes   [5][3]Plane
+	// views are the planes handed to the filters; they live here so that
+	// pointers to them do not make Run allocate.
+	cdefV, upCdefV, upCurrV, lrV, outV [3]Plane
 }
 
 const (
@@ -106,33 +109,32 @@ func (p *Pipeline) Run(seq *header.SequenceHeader, fh *header.FrameHeader, in *I
 		lr[pl] = p.plane(bufLr, pl, uw, uh)
 		out[pl] = p.plane(bufOut, pl, uw, uh)
 	}
-	var cdefA, upCdefA, upCurrA, lrA, outA [3]Plane
+	cdefA, upCdefA, upCurrA, lrA, outA := &p.cdefV, &p.upCdefV, &p.upCurrV, &p.lrV, &p.outV
 	for pl := 0; pl < f.NumPlanes; pl++ {
 		cdefA[pl], upCdefA[pl], upCurrA[pl], lrA[pl], outA[pl] = *cdef[pl], *upCdef[pl], *upCurr[pl], *lr[pl], *out[pl]
 	}
-	CDEF(fh, f, in, curr, &cdefA)
+	CDEF(fh, f, in, curr, cdefA)
 	if obs != nil {
-		obs(StageCDEF, &cdefA)
+		obs(StageCDEF, cdefA)
 	}
 	if fh.UseSuperres {
-		Upscale(fh, f, &cdefA, &upCdefA)
-		Upscale(fh, f, curr, &upCurrA)
+		Upscale(fh, f, cdefA, upCdefA)
+		Upscale(fh, f, curr, upCurrA)
 	} else {
-		upCdefA, upCurrA = cdefA, *curr
+		*upCdefA, *upCurrA = *cdefA, *curr
 	}
 	if obs != nil {
-		obs(StageSuperres, &upCdefA)
+		obs(StageSuperres, upCdefA)
 	}
-	p.restorer.Restore(fh, f, in, &upCurrA, &upCdefA, &lrA)
+	p.restorer.Restore(fh, f, in, upCurrA, upCdefA, lrA)
 	for pl := 0; pl < f.NumPlanes; pl++ {
 		w, h := PlaneDims(fh, f, pl)
 		lrA[pl].W, lrA[pl].H = w, h
 	}
 	if obs != nil {
-		obs(StageRestored, &lrA)
+		obs(StageRestored, lrA)
 	}
-	p.planes[bufLr] = lrA
-	res := Result{Frame: &p.planes[bufLr], Output: &p.planes[bufLr]}
+	res := Result{Frame: lrA, Output: lrA}
 	if fh.FilmGrain.ApplyGrain {
 		if err := ValidateFilmGrain(&fh.FilmGrain, f); err != nil {
 			return Result{}, err
@@ -145,11 +147,10 @@ func (p *Pipeline) Run(seq *header.SequenceHeader, fh *header.FrameHeader, in *I
 			}
 		}
 		w, h := fh.UpscaledWidth, fh.FrameHeight
-		if err := p.grain.Apply(&fh.FilmGrain, f, seq.Color.MatrixCoefficients == 0, w, h, &outA); err != nil {
+		if err := p.grain.Apply(&fh.FilmGrain, f, seq.Color.MatrixCoefficients == 0, w, h, outA); err != nil {
 			return Result{}, err
 		}
-		p.planes[bufOut] = outA
-		res.Output = &p.planes[bufOut]
+		res.Output = outA
 	}
 	return res, nil
 }
