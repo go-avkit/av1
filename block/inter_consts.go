@@ -114,3 +114,43 @@ func getMode(yMode, refList int) int {
 	}
 	return GLOBALMV
 }
+
+// Transform sets of an inter block (get_tx_set, 5.11.48) and the tables that
+// go with them.
+const (
+	txSetDctOnly = 0
+	txSetInter1  = 1
+	txSetInter2  = 2
+	txSetInter3  = 3
+)
+
+// TxTypeInSetInter is Tx_Type_In_Set_Inter.
+var TxTypeInSetInter = [4][16]uint8{
+	{1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+	{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1},
+	{1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0},
+	{1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0},
+}
+
+// TxTypeInterInvSet1 is Tx_Type_Inter_Inv_Set1.
+var TxTypeInterInvSet1 = [16]uint8{IDTX, V_DCT, H_DCT, V_ADST, H_ADST, V_FLIPADST, H_FLIPADST,
+	DCT_DCT, ADST_DCT, DCT_ADST, FLIPADST_DCT, DCT_FLIPADST, ADST_ADST,
+	FLIPADST_FLIPADST, ADST_FLIPADST, FLIPADST_ADST}
+
+// TxTypeInterInvSet2 is Tx_Type_Inter_Inv_Set2.
+var TxTypeInterInvSet2 = [12]uint8{IDTX, V_DCT, H_DCT, DCT_DCT, ADST_DCT, DCT_ADST, FLIPADST_DCT,
+	DCT_FLIPADST, ADST_ADST, FLIPADST_FLIPADST, ADST_FLIPADST, FLIPADST_ADST}
+
+// TxTypeInterInvSet3 is Tx_Type_Inter_Inv_Set3.
+var TxTypeInterInvSet3 = [2]uint8{IDTX, DCT_DCT}
+
+// findTxSize is find_tx_size (5.11.36).
+func findTxSize(w, h int) int {
+	txSz := 0
+	for ; txSz < TX_SIZES_ALL; txSz++ {
+		if TxWidth[txSz] == w && TxHeight[txSz] == h {
+			break
+		}
+	}
+	return txSz
+}

@@ -49,6 +49,12 @@ func (t *tile) residual() error {
 					subX, subY = t.subX, t.subY
 				}
 				baseX, baseY := (b.c>>subX)*4, (b.r>>subY)*4
+				if b.isInter && !b.lossless && plane == 0 {
+					if err := t.transformTree((b.c+chunkX<<4)*4, (b.r+chunkY<<4)*4, num4x4W*4, num4x4H*4); err != nil {
+						return err
+					}
+					continue
+				}
 				for y := 0; y < num4x4H; y += stepY {
 					for x := 0; x < num4x4W; x += stepX {
 						if err := t.transformBlock(plane, baseX, baseY, txSz,
@@ -82,6 +88,17 @@ func (t *tile) transformBlock(plane, baseX, baseY, txSz, x, y int) error {
 // txSet is get_tx_set (5.11.48) for an intra block.
 func (t *tile) txSet(txSz int) int {
 	sqr, sqrUp := TxSizeSqr[txSz], TxSizeSqrUp[txSz]
+	if t.b.isInter {
+		switch {
+		case sqrUp > TX_32X32:
+			return txSetDctOnly
+		case t.fh.ReducedTxSet || sqrUp == TX_32X32:
+			return txSetInter3
+		case sqr == TX_16X16:
+			return txSetInter2
+		}
+		return txSetInter1
+	}
 	switch {
 	case sqrUp > TX_32X32, sqrUp == TX_32X32:
 		return 0
@@ -108,7 +125,17 @@ func (t *tile) transformType(x4, y4, txSz int) {
 		q = t.qIndex(b.segID)
 	}
 	txType := DCT_DCT
-	if set > 0 && q > 0 {
+	if set > 0 && q > 0 && b.isInter {
+		sqr := TxSizeSqr[txSz]
+		switch set {
+		case txSetInter1:
+			txType = int(TxTypeInterInvSet1[t.d.Symbol(t.cdf.InterTxTypeSet1[sqr][:])])
+		case txSetInter2:
+			txType = int(TxTypeInterInvSet2[t.d.Symbol(t.cdf.InterTxTypeSet2[:])])
+		default:
+			txType = int(TxTypeInterInvSet3[t.d.Symbol(t.cdf.InterTxTypeSet3[sqr][:])])
+		}
+	} else if set > 0 && q > 0 {
 		intraDir := b.yMode
 		if b.useFilterIntra {
 			intraDir = FilterIntraModeToIntraDir[b.filterMode]
@@ -138,6 +165,15 @@ func (t *tile) computeTxType(plane, txSz, x4, y4 int) int {
 	}
 	if plane == 0 {
 		return int(t.cell(y4, x4).txType)
+	}
+	if t.b.isInter {
+		xx := max(t.b.c, x4<<t.subX)
+		yy := max(t.b.r, y4<<t.subY)
+		txType := int(t.cell(yy, xx).txType)
+		if TxTypeInSetInter[t.txSet(txSz)][txType] == 0 {
+			return DCT_DCT
+		}
+		return txType
 	}
 	txType := ModeToTxfm[t.b.uvMode]
 	if TxTypeInSetIntra[t.txSet(txSz)][txType] == 0 {
@@ -559,4 +595,33 @@ func (t *tile) coeffs(plane, startX, startY, txSz int) error {
 		t.leftDc[plane][y4+i] = uint8(dcCategory)
 	}
 	return nil
+}
+
+// transformTree is transform_tree (5.11.36).
+func (t *tile) transformTree(startX, startY, w, h int) error {
+	if startX >= t.miCols*4 || startY >= t.miRows*4 {
+		return nil
+	}
+	lumaTx := int(t.cell(startY>>2, startX>>2).txSize)
+	if w <= TxWidth[lumaTx] && h <= TxHeight[lumaTx] {
+		return t.transformBlock(0, startX, startY, findTxSize(w, h), 0, 0)
+	}
+	var err error
+	switch {
+	case w > h:
+		if err = t.transformTree(startX, startY, w/2, h); err == nil {
+			err = t.transformTree(startX+w/2, startY, w/2, h)
+		}
+	case w < h:
+		if err = t.transformTree(startX, startY, w, h/2); err == nil {
+			err = t.transformTree(startX, startY+h/2, w, h/2)
+		}
+	default:
+		for _, o := range [4][2]int{{0, 0}, {1, 0}, {0, 1}, {1, 1}} {
+			if err = t.transformTree(startX+o[0]*w/2, startY+o[1]*h/2, w/2, h/2); err != nil {
+				break
+			}
+		}
+	}
+	return err
 }

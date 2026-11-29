@@ -26,6 +26,15 @@ type miInfo struct {
 	txSize                     uint8 // InterTxSizes
 	txType                     uint8 // TxTypes
 	palY, palUV                uint8 // PaletteSizes
+
+	// Inter state (RefFrames, Mvs, IsInters, SkipModes, InterpFilters,
+	// CompGroupIdxs, CompoundIdxs); written is "has been written for this
+	// frame".
+	refFrame                   [2]int8
+	mvs                        [2]Mv
+	isInter, skipMode, written bool
+	interp                     [2]uint8
+	compGroupIdx, compoundIdx  uint8
 }
 
 // palCell holds the palette colours of a 4x4 unit (the Y and U palettes).
@@ -44,6 +53,19 @@ type blk struct {
 	palSizeY, palSizeUV                        int
 	palY, palU, palV                           [paletteNumColors]uint16
 	txSize                                     int
+
+	// Inter state.
+	isInter, skipMode, useIntrabc bool
+	refFrame                      [2]int
+	mv                            [2]Mv
+	interp                        [2]int
+	motionMode                    int
+	interintra, wedgeInterintra   bool
+	compGroupIdx, compoundIdx     int
+	compoundType                  int
+	refMvIdx                      int
+	numSamples, numSamplesScanned int
+	aboveRef, leftRef             [2]int
 }
 
 // tile is the decoder state of one tile.
@@ -72,6 +94,12 @@ type tile struct {
 	refSgrXqd   [3][2]int
 	refLrWiener [3][2][3]int
 
+	f  *Frame
+	ms mvStack
+	// aboveSegPred and leftSegPred are AboveSegPredContext and
+	// LeftSegPredContext, indexed by absolute mi column and row.
+	aboveSegPred, leftSegPred []uint8
+
 	b        blk
 	quant    [1024]int32
 	colorMap [2][64 * 64]uint8
@@ -80,14 +108,29 @@ type tile struct {
 // DecodeTile parses the tile syntax (5.11.2) of tile number tileNum from data,
 // updating cdf, the tile's own copy of the frame CDFs. It does no prediction or
 // reconstruction.
+//
+// It decodes intra frames only; DecodeTileFrame takes the Frame an inter frame
+// needs.
 func DecodeTile(seq *header.SequenceHeader, fh *header.FrameHeader, tileNum int, data []byte, cdf *entropy.CDFs) (Stats, error) {
-	if !fh.FrameIsIntra || fh.AllowIntrabc {
+	if !fh.FrameIsIntra {
 		return Stats{}, ErrUnsupported
 	}
-	t, err := newTile(seq, fh, tileNum, data, cdf)
+	f, err := NewFrame(seq, fh, [header.NumRefFrames]*FrameState{})
 	if err != nil {
 		return Stats{}, err
 	}
+	return DecodeTileFrame(f, tileNum, data, cdf)
+}
+
+// DecodeTileFrame is DecodeTile for a tile of the frame f: it also parses the
+// inter frame syntax and records the block data the reference frame update
+// needs in f.
+func DecodeTileFrame(f *Frame, tileNum int, data []byte, cdf *entropy.CDFs) (Stats, error) {
+	t, err := newTile(f.seq, f.fh, tileNum, data, cdf)
+	if err != nil {
+		return Stats{}, err
+	}
+	t.f = f
 	if err := t.decodeTile(); err != nil {
 		return Stats{}, err
 	}
@@ -144,6 +187,8 @@ func newTile(seq *header.SequenceHeader, fh *header.FrameHeader, tileNum int, da
 		t.leftLevel[p] = make([]uint8, t.r1+64)
 		t.leftDc[p] = make([]uint8, t.r1+64)
 	}
+	t.aboveSegPred = make([]uint8, t.c1+64)
+	t.leftSegPred = make([]uint8, t.r1+64)
 	if err := t.d.Init(data, fh.DisableCdfUpdate); err != nil {
 		return nil, err
 	}
@@ -211,6 +256,7 @@ func (t *tile) decodeTile() error {
 			clear(t.leftLevel[p])
 			clear(t.leftDc[p])
 		}
+		clear(t.leftSegPred)
 		for c := t.c0; c < t.c1; c += sb4 {
 			t.readDeltas = t.fh.DeltaQ.Present
 			for i := range t.cdefIdx {
@@ -381,7 +427,7 @@ func (t *tile) decodePartition(r, c, bSize int) error {
 }
 
 func (t *tile) decodeBlock(r, c, size int) error {
-	t.b = blk{r: r, c: c, size: size}
+	t.b = blk{r: r, c: c, size: size, refFrame: [2]int{header.IntraFrame, refNone}}
 	b := &t.b
 	bw4, bh4 := Num4x4BlocksWide[size], Num4x4BlocksHigh[size]
 	switch {
@@ -404,7 +450,11 @@ func (t *tile) decodeBlock(r, c, size int) error {
 	} else {
 		b.availUChroma, b.availLChroma = false, false
 	}
-	t.intraFrameModeInfo()
+	if t.fh.FrameIsIntra {
+		t.intraFrameModeInfo()
+	} else {
+		t.interFrameModeInfo()
+	}
 	t.paletteTokens()
 	t.readBlockTxSize()
 	if b.skip {
@@ -412,7 +462,12 @@ func (t *tile) decodeBlock(r, c, size int) error {
 	}
 	// The mode info other blocks read is stored before the residual (which
 	// reads TxTypes of this block) and the rest after it, as 5.11.5 does; the
-	// residual does not read the rest, so one pass is equivalent.
+	// residual does not read the rest, so one pass is equivalent. InterTxSizes
+	// (txSize) was stored by readBlockTxSize.
+	mv1 := b.mv[1]
+	if b.refFrame[1] <= header.IntraFrame {
+		mv1 = Mv{}
+	}
 	for y := 0; y < bh4 && r+y < t.r1+16; y++ {
 		for x := 0; x < bw4 && c+x < t.c1+16; x++ {
 			m := t.cell(r+y, c+x)
@@ -420,11 +475,27 @@ func (t *tile) decodeBlock(r, c, size int) error {
 			m.miSize = uint8(size)
 			m.skip = b2u(b.skip)
 			m.segID = uint8(b.segID)
-			m.txSize = uint8(b.txSize)
 			m.palY, m.palUV = uint8(b.palSizeY), uint8(b.palSizeUV)
+			m.refFrame = [2]int8{int8(b.refFrame[0]), int8(b.refFrame[1])}
+			m.isInter, m.skipMode, m.written = b.isInter, b.skipMode, true
+			if b.isInter {
+				m.mvs = [2]Mv{b.mv[0], mv1}
+				m.interp = [2]uint8{uint8(b.interp[0]), uint8(b.interp[1])}
+				if !b.useIntrabc {
+					m.compGroupIdx, m.compoundIdx = uint8(b.compGroupIdx), uint8(b.compoundIdx)
+				}
+			}
 			if b.palSizeY > 0 || b.palSizeUV > 0 {
 				pc := t.palCell(r+y, c+x)
 				pc.y, pc.u = b.palY, b.palU
+			}
+			if t.f != nil && r+y < t.miRows && c+x < t.miCols {
+				i := (r+y)*t.miCols + c + x
+				t.f.refFrames[2*i], t.f.refFrames[2*i+1] = m.refFrame[0], m.refFrame[1]
+				if b.isInter {
+					t.f.mvs[2*i], t.f.mvs[2*i+1] = b.mv[0], mv1
+				}
+				t.f.segIDs[i] = uint8(b.segID)
 			}
 		}
 	}
@@ -481,6 +552,19 @@ func (t *tile) intraFrameModeInfo() {
 	t.readDeltaLF()
 	t.readDeltas = false
 
+	if fh.AllowIntrabc {
+		b.useIntrabc = t.d.Symbol(t.cdf.Intrabc[:]) != 0
+	}
+	if b.useIntrabc {
+		b.isInter = true
+		b.yMode, b.uvMode = DC_PRED, DC_PRED
+		b.motionMode = motionSimple
+		b.compoundType = compoundAverage
+		b.interp = [2]int{header.Bilinear, header.Bilinear}
+		t.findMvStack(false)
+		t.assignMv(false)
+		return
+	}
 	aboveMode, leftMode := DC_PRED, DC_PRED
 	if b.availU {
 		aboveMode = int(t.cell(b.r-1, b.c).yMode)
@@ -489,6 +573,14 @@ func (t *tile) intraFrameModeInfo() {
 		leftMode = int(t.cell(b.r, b.c-1).yMode)
 	}
 	b.yMode = t.d.Symbol(t.cdf.IntraFrameYMode[IntraModeContext[aboveMode]][IntraModeContext[leftMode]][:])
+	t.intraModeRest()
+}
+
+// intraModeRest is what intra_frame_mode_info and intra_block_mode_info share
+// after the luma mode: the angles, the chroma mode, the palette and the filter
+// intra mode.
+func (t *tile) intraModeRest() {
+	b := &t.b
 	t.intraAngleInfo(b.yMode)
 	if b.hasChroma {
 		t.readUVMode()
@@ -731,8 +823,36 @@ func (t *tile) filterIntraModeInfo() {
 	}
 }
 
-// readBlockTxSize is read_block_tx_size (5.11.16) for an intra block.
+// readBlockTxSize is read_block_tx_size (5.11.16). It stores InterTxSizes in
+// the mi cells.
 func (t *tile) readBlockTxSize() {
+	b := &t.b
+	bw4, bh4 := Num4x4BlocksWide[b.size], Num4x4BlocksHigh[b.size]
+	if t.fh.TxMode == header.TxModeSelect && b.size > BLOCK_4X4 && b.isInter && !b.skip && !b.lossless {
+		maxTx := MaxTxSizeRect[b.size]
+		txW4, txH4 := TxWidth[maxTx]>>2, TxHeight[maxTx]>>2
+		for row := b.r; row < b.r+bh4; row += txH4 {
+			for col := b.c; col < b.c+bw4; col += txW4 {
+				t.readVarTxSize(row, col, maxTx, 0)
+			}
+		}
+		return
+	}
+	t.readTxSize(!b.skip || !b.isInter)
+	t.fillTxSize(b.r, b.c, bw4, bh4, b.txSize)
+}
+
+// fillTxSize sets InterTxSizes over w4 x h4 mi units.
+func (t *tile) fillTxSize(row, col, w4, h4, txSz int) {
+	for i := 0; i < h4 && row+i < t.r1+16; i++ {
+		for j := 0; j < w4 && col+j < t.c1+16; j++ {
+			t.cell(row+i, col+j).txSize = uint8(txSz)
+		}
+	}
+}
+
+// readTxSize is read_tx_size (5.11.15).
+func (t *tile) readTxSize(allowSelect bool) {
 	b := &t.b
 	if b.lossless {
 		b.txSize = TX_4X4
@@ -740,8 +860,7 @@ func (t *tile) readBlockTxSize() {
 	}
 	maxRect := MaxTxSizeRect[b.size]
 	b.txSize = maxRect
-	// allowSelect is !skip || !is_inter, always true for intra blocks.
-	if b.size > BLOCK_4X4 && t.fh.TxMode == header.TxModeSelect {
+	if b.size > BLOCK_4X4 && allowSelect && t.fh.TxMode == header.TxModeSelect {
 		depth := t.d.Symbol(t.txDepthCdf(maxRect))
 		for i := 0; i < depth; i++ {
 			b.txSize = SplitTxSize[b.txSize]
@@ -749,15 +868,84 @@ func (t *tile) readBlockTxSize() {
 	}
 }
 
+// readVarTxSize is read_var_tx_size (5.11.17).
+func (t *tile) readVarTxSize(row, col, txSz, depth int) {
+	if row >= t.miRows || col >= t.miCols {
+		return
+	}
+	split := false
+	if txSz != TX_4X4 && depth != maxVarTxDepth {
+		split = t.d.Symbol(t.cdf.TxfmSplit[t.txfmSplitCtx(row, col, txSz)][:]) != 0
+	}
+	w4, h4 := TxWidth[txSz]>>2, TxHeight[txSz]>>2
+	if !split {
+		t.fillTxSize(row, col, w4, h4, txSz)
+		t.b.txSize = txSz
+		return
+	}
+	sub := SplitTxSize[txSz]
+	stepW, stepH := TxWidth[sub]>>2, TxHeight[sub]>>2
+	for i := 0; i < h4; i += stepH {
+		for j := 0; j < w4; j += stepW {
+			t.readVarTxSize(row+i, col+j, sub, depth+1)
+		}
+	}
+}
+
+// aboveTxWidth is get_above_tx_width (the txfm_split context, 8.3.2).
+func (t *tile) aboveTxWidth(row, col int) int {
+	b := &t.b
+	if row == b.r {
+		if !b.availU {
+			return 64
+		}
+		if c := t.cell(row-1, col); c.skip != 0 && c.isInter {
+			return blockWidth(int(c.miSize))
+		}
+	}
+	return TxWidth[t.cell(row-1, col).txSize]
+}
+
+// leftTxHeight is get_left_tx_height.
+func (t *tile) leftTxHeight(row, col int) int {
+	b := &t.b
+	if col == b.c {
+		if !b.availL {
+			return 64
+		}
+		if c := t.cell(row, col-1); c.skip != 0 && c.isInter {
+			return blockHeight(int(c.miSize))
+		}
+	}
+	return TxHeight[t.cell(row, col-1).txSize]
+}
+
+func (t *tile) txfmSplitCtx(row, col, txSz int) int {
+	b := &t.b
+	above := b2i(t.aboveTxWidth(row, col) < TxWidth[txSz])
+	left := b2i(t.leftTxHeight(row, col) < TxHeight[txSz])
+	size := min(64, max(blockWidth(b.size), blockHeight(b.size)))
+	maxTxSz := findTxSize(size, size)
+	return b2i(TxSizeSqrUp[txSz] != maxTxSz)*3 + (TX_64X64-maxTxSz)*6 + above + left
+}
+
 func (t *tile) txDepthCdf(maxRect int) []uint16 {
 	b := &t.b
 	maxW, maxH := TxWidth[maxRect], TxHeight[maxRect]
 	aboveW, leftH := 0, 0
 	if b.availU {
-		aboveW = TxWidth[t.cell(b.r-1, b.c).txSize]
+		if c := t.cell(b.r-1, b.c); c.isInter {
+			aboveW = blockWidth(int(c.miSize))
+		} else {
+			aboveW = t.aboveTxWidth(b.r, b.c)
+		}
 	}
 	if b.availL {
-		leftH = TxHeight[t.cell(b.r, b.c-1).txSize]
+		if c := t.cell(b.r, b.c-1); c.isInter {
+			leftH = blockHeight(int(c.miSize))
+		} else {
+			leftH = t.leftTxHeight(b.r, b.c)
+		}
 	}
 	ctx := 0
 	if aboveW >= maxW {

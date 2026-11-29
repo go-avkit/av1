@@ -3,7 +3,6 @@ package block_test
 import (
 	"encoding/binary"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -93,6 +92,7 @@ type frameState struct {
 	gold  *frameGolden
 	done  map[int]bool
 	index int
+	frame *block.Frame
 }
 
 // pendingInter lists the vectors that contain frames the tile parser cannot
@@ -155,12 +155,15 @@ func TestTileSyntaxGoldens(t *testing.T) {
 			if err != nil {
 				t.Fatalf("vector missing: %v", err)
 			}
-			unsupported := runVector(t, data, &g)
-			if unsupported > 0 {
-				if pendingInter[name] {
-					t.Logf("%d frame(s) not decodable yet (inter or intrabc)", unsupported)
-				} else {
-					t.Errorf("%d frame(s) not decodable yet (inter or intrabc)", unsupported)
+			var fails []string
+			runVector(t, data, &g, func(format string, a ...any) { fails = append(fails, fmt.Sprintf(format, a...)) })
+			if len(fails) > 0 {
+				for _, f := range fails {
+					if pendingInter[name] {
+						t.Log("pending: " + f)
+					} else {
+						t.Error(f)
+					}
 				}
 			} else if pendingInter[name] {
 				t.Errorf("listed in pendingInter but fully decoded: remove it")
@@ -169,18 +172,19 @@ func TestTileSyntaxGoldens(t *testing.T) {
 	}
 }
 
-// runVector decodes the vector and checks every decodable frame against the
-// golden. It returns the number of frames it had to leave out.
-func runVector(t *testing.T, data []byte, g *s1Golden) (unsupported int) {
+// runVector decodes the vector and checks every frame against the golden;
+// mismatches go to bad.
+func runVector(t *testing.T, data []byte, g *s1Golden, bad func(string, ...any)) {
 	tus, err := readIVF(data)
 	if err != nil {
 		t.Fatal(err)
 	}
 	d := &header.Decoder{}
 	var slots [8]*entropy.CDFs
+	var states [8]*block.FrameState
 	var cur *frameState
 	nframe := 0
-	broken := false // a previous frame was left out: the CDF chain is lost
+	broken := false // a previous frame failed: the CDF chain is lost
 
 	finish := func() {
 		if cur == nil {
@@ -199,19 +203,22 @@ func runVector(t *testing.T, data []byte, g *s1Golden) (unsupported int) {
 		if gs := fs.gold.SavedCDFs; gs != nil {
 			if !fs.fh.DisableFrameEndUpdateCdf {
 				if got := final.Hash(); got != gs.SHA256 {
-					t.Errorf("frame %d: saved CDF hash %s, golden %s", fs.index, got, gs.SHA256)
+					bad("frame %d: saved CDF hash %s, golden %s", fs.index, got, gs.SHA256)
+					broken = true
 					for _, th := range final.TableHashes() {
 						if w, ok := gs.Tables[th.Name]; ok && w != th.Hash {
-							t.Errorf("frame %d: table %s: %s, golden %s", fs.index, th.Name, th.Hash, w)
+							bad("frame %d: table %s: %s, golden %s", fs.index, th.Name, th.Hash, w)
 						}
 					}
 				}
 			}
 		}
+		st := fs.frame.State()
 		for i := 0; i < 8; i++ {
 			if fs.fh.RefreshFrameFlags&(1<<i) != 0 {
 				c := final
 				slots[i] = &c
+				states[i] = st
 			}
 		}
 	}
@@ -234,7 +241,11 @@ func runVector(t *testing.T, data []byte, g *s1Golden) (unsupported int) {
 				fh := res.Frame
 				if fh.ShowExistingFrame {
 					if fh.FrameType == header.KeyFrame {
-						t.Fatalf("show_existing_frame of a key frame: not handled")
+						// 7.21: load the slot, then refresh every slot with it.
+						src, st := slots[fh.FrameToShowMapIdx], states[fh.FrameToShowMapIdx]
+						for i := range slots {
+							slots[i], states[i] = src, st
+						}
 					}
 					continue
 				}
@@ -243,11 +254,12 @@ func runVector(t *testing.T, data []byte, g *s1Golden) (unsupported int) {
 				}
 				fs := &frameState{seq: d.Sequence(), fh: fh, gold: &g.Frames[nframe], done: map[int]bool{}, index: nframe}
 				nframe++
-				if !fh.FrameIsIntra || fh.AllowIntrabc {
-					unsupported++
-					broken = true
-				}
 				if !broken {
+					f, err := block.NewFrame(fs.seq, fh, states)
+					if err != nil {
+						t.Fatalf("frame %d: %v", fs.index, err)
+					}
+					fs.frame = f
 					if fh.PrimaryRefFrame == 7 {
 						fs.base.InitDefaults(fh.Quant.BaseQIdx)
 					} else {
@@ -291,17 +303,20 @@ func runVector(t *testing.T, data []byte, g *s1Golden) (unsupported int) {
 				symTotal += gt.Symbols
 				c := fs.base
 				c.ResetTile()
-				st, err := block.DecodeTile(fs.seq, fs.fh, td.TileNum, o.Payload[td.Offset:td.Offset+td.Size], &c)
-				if err != nil && !errors.Is(err, block.ErrUnsupported) {
-					t.Errorf("frame %d tile %d: %v", fs.index, td.TileNum, err)
+				st, err := block.DecodeTileFrame(fs.frame, td.TileNum, o.Payload[td.Offset:td.Offset+td.Size], &c)
+				if err != nil {
+					bad("frame %d tile %d: %v", fs.index, td.TileNum, err)
+					broken = true
 					continue
 				}
 				if td.Size != gt.TileSize || st.Symbols != gt.Symbols || st.BitsConsumed != gt.TrailingBitPosition {
-					t.Errorf("frame %d tile %d: size %d symbols %d bits %d, golden %d %d %d", fs.index, td.TileNum,
+					bad("frame %d tile %d: size %d symbols %d bits %d, golden %d %d %d", fs.index, td.TileNum,
 						td.Size, st.Symbols, st.BitsConsumed, gt.TileSize, gt.Symbols, gt.TrailingBitPosition)
+					broken = true
 				}
 				if st.PaddingErr != nil && gt.PaddingOK {
-					t.Errorf("frame %d tile %d: padding: %v", fs.index, td.TileNum, st.PaddingErr)
+					bad("frame %d tile %d: padding: %v", fs.index, td.TileNum, st.PaddingErr)
+					broken = true
 				}
 				if td.TileNum == fs.fh.Tile.ContextUpdateTileID {
 					cc := c
@@ -313,7 +328,6 @@ func runVector(t *testing.T, data []byte, g *s1Golden) (unsupported int) {
 	}
 	finish()
 	if nframe != len(g.Frames) {
-		t.Errorf("decoded %d frames, golden has %d", nframe, len(g.Frames))
+		bad("decoded %d frames, golden has %d", nframe, len(g.Frames))
 	}
-	return unsupported
 }

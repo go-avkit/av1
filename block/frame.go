@@ -16,6 +16,8 @@ type Mv [2]int32
 // field (7.19) and the segmentation map.
 type FrameState struct {
 	MiRows, MiCols  int
+	UpscaledWidth   int // RefUpscaledWidth
+	FrameHeight     int // RefFrameHeight
 	FrameType       header.FrameType
 	OrderHint       uint32
 	SavedOrderHints [header.TotalRefsPerFrame]uint32
@@ -219,7 +221,8 @@ func (f *Frame) State() *FrameState {
 	fh := f.fh
 	n := fh.MiRows * fh.MiCols
 	st := &FrameState{
-		MiRows: fh.MiRows, MiCols: fh.MiCols, FrameType: fh.FrameType, OrderHint: fh.OrderHint,
+		MiRows: fh.MiRows, MiCols: fh.MiCols, UpscaledWidth: fh.UpscaledWidth, FrameHeight: fh.FrameHeight,
+		FrameType: fh.FrameType, OrderHint: fh.OrderHint,
 		SavedOrderHints: fh.OrderHints,
 		MfRefFrames:     make([]int8, n),
 		MfMvs:           make([]Mv, n),
