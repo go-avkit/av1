@@ -42,6 +42,32 @@ type Frame struct {
 	refFrames []int8  // RefFrames: 2 per mi unit
 	mvs       []Mv    // Mvs: 2 per mi unit
 	segIDs    []uint8 // SegmentIds
+
+	// planes is CurrFrame: the reconstructed samples before the loop filter,
+	// one array per plane at every bit depth. Each is padded by planePad
+	// samples to the right and below, since a transform block that starts
+	// inside the frame is written whole.
+	planes  [3][]uint16
+	pstride [3]int
+	pheight [3]int
+}
+
+// planePad is the padding of a CurrFrame plane: a transform block is at most
+// 64 samples wide and starts inside the frame.
+const planePad = 64
+
+// Plane returns CurrFrame[p]: the samples, the stride, and the width and
+// height of the decoded area ((MiCols*4)>>subX by (MiRows*4)>>subY). It is nil
+// for a plane the frame does not have.
+func (f *Frame) Plane(p int) (pix []uint16, stride, w, h int) {
+	if p < 0 || p > 2 || f.planes[p] == nil {
+		return nil, 0, 0, 0
+	}
+	sx, sy := 0, 0
+	if p > 0 {
+		sx, sy = int(f.seq.Color.SubsamplingX), int(f.seq.Color.SubsamplingY)
+	}
+	return f.planes[p], f.pstride[p], (f.fh.MiCols * 4) >> sx, (f.fh.MiRows * 4) >> sy
 }
 
 // ErrNoReference is returned when an inter frame names a reference slot that
@@ -70,6 +96,15 @@ func NewFrame(seq *header.SequenceHeader, fh *header.FrameHeader, slots [header.
 	f.refFrames = make([]int8, 2*n)
 	f.mvs = make([]Mv, 2*n)
 	f.segIDs = make([]uint8, n)
+	for p := 0; p < seq.Color.NumPlanes && p < 3; p++ {
+		sx, sy := 0, 0
+		if p > 0 {
+			sx, sy = int(seq.Color.SubsamplingX), int(seq.Color.SubsamplingY)
+		}
+		f.pstride[p] = (fh.MiCols*4)>>sx + planePad
+		f.pheight[p] = (fh.MiRows*4)>>sy + planePad
+		f.planes[p] = make([]uint16, f.pstride[p]*f.pheight[p])
+	}
 	if !fh.FrameIsIntra {
 		for i := range f.refs {
 			idx := fh.RefFrameIdx[i]

@@ -34,11 +34,12 @@ jobs:
       # TestHeadersLibaomVectors and TestTileSyntaxGoldens need the 242 libaom
       # vectors and the dav1d goldens from the clean-room checkout
       # (AV1_CLEANROOM); they are not in this repository, so CI skips those
-      # two tests by name. Locally they FAIL when the files are missing.
+      # two tests by name, and TestIntraReconGoldens (same goldens). Locally
+      # they FAIL when the files are missing.
       - name: test
         env:
           GOARCH: ${{ matrix.goarch }}
-        run: go test -skip 'TestHeadersLibaomVectors|TestTileSyntaxGoldens' ./...
+        run: go test -skip 'TestHeadersLibaomVectors|TestTileSyntaxGoldens|TestIntraReconGoldens' ./...
       - name: fuzz seeds and corpus
         if: matrix.name == 'linux-amd64'
         run: go test -run 'Fuzz' ./...

@@ -69,22 +69,6 @@ func (t *tile) residual() error {
 	return nil
 }
 
-func (t *tile) transformBlock(plane, baseX, baseY, txSz, x, y int) error {
-	startX, startY := baseX+4*x, baseY+4*y
-	subX, subY := 0, 0
-	if plane > 0 {
-		subX, subY = t.subX, t.subY
-	}
-	maxX, maxY := (t.miCols*4)>>subX, (t.miRows*4)>>subY
-	if startX >= maxX || startY >= maxY {
-		return nil
-	}
-	if !t.b.skip {
-		return t.coeffs(plane, startX, startY, txSz)
-	}
-	return nil
-}
-
 // txSet is get_tx_set (5.11.48) for an intra block.
 func (t *tile) txSet(txSz int) int {
 	sqr, sqrUp := TxSizeSqr[txSz], TxSizeSqrUp[txSz]
@@ -485,6 +469,7 @@ func (t *tile) coeffs(plane, startX, startY, txSz int) error {
 	}
 	clear(t.quant[:segEob])
 	eob, culLevel, dcCategory := 0, 0, 0
+	planeTxType := DCT_DCT
 	allZero := t.d.Symbol(t.cdf.TxbSkip[txSzCtx][t.allZeroCtx(plane, txSz, x4, y4, w4, h4)][:]) != 0
 	if allZero {
 		if plane == 0 {
@@ -495,6 +480,7 @@ func (t *tile) coeffs(plane, startX, startY, txSz int) error {
 			t.transformType(x4, y4, txSz)
 		}
 		txType := t.computeTxType(plane, txSz, x4, y4)
+		planeTxType = txType
 		class := txClass(txType)
 		scan := getScan(txSz, txType)
 		ctx := 1
@@ -594,6 +580,7 @@ func (t *tile) coeffs(plane, startX, startY, txSz int) error {
 		t.leftLevel[plane][y4+i] = uint8(culLevel)
 		t.leftDc[plane][y4+i] = uint8(dcCategory)
 	}
+	t.eob, t.planeTxType = eob, planeTxType
 	return nil
 }
 
