@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/go-avkit/av1/header"
+	"github.com/go-avkit/av1/postfilter"
 )
 
 // Mv is a motion vector: [0] is the row (y) and [1] the column (x), in 1/8
@@ -50,7 +51,15 @@ type Frame struct {
 	planes  [3][]uint16
 	pstride [3]int
 	pheight [3]int
+
+	// info is the side information the post-filters read, filled while the
+	// tiles are decoded.
+	info *postfilter.Info
 }
+
+// Info returns the mode info, CDEF indices and loop restoration parameters
+// the post-filters need. It is complete once every tile is decoded.
+func (f *Frame) Info() *postfilter.Info { return f.info }
 
 // planePad is the padding of a CurrFrame plane: a transform block is at most
 // 64 samples wide and starts inside the frame.
@@ -96,6 +105,24 @@ func NewFrame(seq *header.SequenceHeader, fh *header.FrameHeader, slots [header.
 	f.refFrames = make([]int8, 2*n)
 	f.mvs = make([]Mv, 2*n)
 	f.segIDs = make([]uint8, n)
+	f.info = postfilter.NewInfo(fh.MiRows, fh.MiCols)
+	if fh.Lr.UsesLr && !fh.AllowIntrabc {
+		for p := 0; p < seq.Color.NumPlanes && p < 3; p++ {
+			if fh.Lr.Type[p] == header.RestoreNone {
+				continue
+			}
+			sx, sy := 0, 0
+			if p > 0 {
+				sx, sy = int(seq.Color.SubsamplingX), int(seq.Color.SubsamplingY)
+			}
+			size := fh.Lr.LoopRestorationSize[p]
+			lp := &f.info.LR[p]
+			lp.UnitSize = size
+			lp.UnitRows = countUnits(size, round2(fh.FrameHeight, sy))
+			lp.UnitCols = countUnits(size, round2(fh.UpscaledWidth, sx))
+			lp.Units = make([]postfilter.LRUnit, lp.UnitRows*lp.UnitCols)
+		}
+	}
 	for p := 0; p < seq.Color.NumPlanes && p < 3; p++ {
 		sx, sy := 0, 0
 		if p > 0 {

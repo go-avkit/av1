@@ -1,6 +1,9 @@
 package block
 
-import "github.com/go-avkit/av1/header"
+import (
+	"github.com/go-avkit/av1/header"
+	"github.com/go-avkit/av1/postfilter"
+)
 
 func countUnits(unitSize, frameSize int) int {
 	return max((frameSize+(unitSize>>1))/unitSize, 1)
@@ -41,7 +44,7 @@ func (t *tile) readLR(r, c, bSize int) {
 		unitColEnd := min(unitCols, ((c+w)*numerator+denominator-1)/denominator)
 		for ur := unitRowStart; ur < unitRowEnd; ur++ {
 			for uc := unitColStart; uc < unitColEnd; uc++ {
-				t.readLRUnit(plane)
+				t.readLRUnit(plane, ur, uc)
 			}
 		}
 	}
@@ -49,7 +52,13 @@ func (t *tile) readLR(r, c, bSize int) {
 
 // readLRUnit is read_lr_unit (5.11.58). The unit's parameters are not needed
 // for entropy decoding beyond the reference values they update.
-func (t *tile) readLRUnit(plane int) {
+func (t *tile) readLRUnit(plane, ur, uc int) {
+	var unit *postfilter.LRUnit
+	if t.f != nil && t.f.info != nil {
+		if lp := &t.f.info.LR[plane]; ur < lp.UnitRows && uc < lp.UnitCols && len(lp.Units) == lp.UnitRows*lp.UnitCols {
+			unit = &lp.Units[ur*lp.UnitCols+uc]
+		}
+	}
 	var typ int
 	switch t.fh.Lr.Type[plane] {
 	case header.RestoreWiener:
@@ -73,6 +82,9 @@ func (t *tile) readLRUnit(plane int) {
 			for j := first; j < 3; j++ {
 				v := t.subexpRef(WienerTapsMin[j], WienerTapsMax[j]+1, WienerTapsK[j], t.refLrWiener[plane][pass][j])
 				t.refLrWiener[plane][pass][j] = v
+				if unit != nil {
+					unit.Wiener[pass][j] = int8(v)
+				}
 			}
 		}
 	case header.RestoreSgrproj:
@@ -85,7 +97,16 @@ func (t *tile) readLRUnit(plane int) {
 				v = min(max((1<<sgrprojPrjBits)-t.refSgrXqd[plane][0], SgrprojXqdMin[1]), SgrprojXqdMax[1])
 			}
 			t.refSgrXqd[plane][i] = v
+			if unit != nil {
+				unit.SgrXqd[i] = int8(v)
+			}
 		}
+		if unit != nil {
+			unit.SgrSet = uint8(set)
+		}
+	}
+	if unit != nil {
+		unit.Type = uint8(typ)
 	}
 }
 

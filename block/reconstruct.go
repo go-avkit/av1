@@ -134,6 +134,13 @@ func (t *tile) transformBlock(plane, baseX, baseY, txSz, x, y int) error {
 		return nil
 	}
 	b := &t.b
+	for i := 0; i < stepY; i++ {
+		for j := 0; j < stepX; j++ {
+			if lr, lc := (row>>subY)+i, (col>>subX)+j; lr < t.miRows && lc < t.miCols {
+				t.f.info.TxSize[plane][lr*t.miCols+lc] = uint8(txSz)
+			}
+		}
+	}
 	pix, stride := t.f.planes[plane], t.f.pstride[plane]
 	if !b.isInter {
 		if (plane == 0 && b.palSizeY > 0) || (plane != 0 && b.palSizeUV > 0) {
