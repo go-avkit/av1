@@ -69,6 +69,10 @@ type blk struct {
 	compoundType                  int
 	refMvIdx                      int
 	numSamples, numSamplesScanned int
+	candList                      [lsSamplesMax][4]int32
+	interintraMode                int
+	wedgeIndex, wedgeSign         int
+	maskType                      int
 	aboveRef, leftRef             [2]int
 }
 

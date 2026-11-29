@@ -546,12 +546,13 @@ func (t *tile) readInterintraMode(isCompound bool) {
 	if !b.interintra {
 		return
 	}
-	t.d.Symbol(t.cdf.InterIntraMode[ctx][:])
+	b.interintraMode = t.d.Symbol(t.cdf.InterIntraMode[ctx][:])
 	b.refFrame[1] = header.IntraFrame
 	b.useFilterIntra = false
 	b.wedgeInterintra = t.d.Symbol(t.cdf.WedgeInterIntra[b.size][:]) != 0
 	if b.wedgeInterintra {
-		t.d.Symbol(t.cdf.WedgeIndex[b.size][:])
+		b.wedgeIndex = t.d.Symbol(t.cdf.WedgeIndex[b.size][:])
+		b.wedgeSign = 0
 	}
 }
 
@@ -659,9 +660,9 @@ func (t *tile) readCompoundType(isCompound bool) {
 	}
 	switch b.compoundType {
 	case compoundWedge:
-		t.d.Symbol(t.cdf.WedgeIndex[b.size][:])
-		t.d.Literal(1)
+		b.wedgeIndex = t.d.Symbol(t.cdf.WedgeIndex[b.size][:])
+		b.wedgeSign = t.d.Literal(1)
 	case compoundDiffwtd:
-		t.d.Literal(1)
+		b.maskType = t.d.Literal(1)
 	}
 }
