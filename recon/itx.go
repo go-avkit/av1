@@ -105,10 +105,7 @@ func FlipUD(txType int) bool { return flipUD[txType] }
 func FlipLR(txType int) bool { return flipLR[txType] }
 
 func round2(x int64, n uint) int64 {
-	if n == 0 {
-		return x
-	}
-	return (x + 1<<(n-1)) >> n
+	return (x + (1<<n)>>1) >> n // n = 0 adds 0
 }
 
 func clip3(lo, hi, x int64) int64 {
