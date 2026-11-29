@@ -383,6 +383,50 @@ func TestFilmGrainValidate(t *testing.T) {
 	}
 }
 
+func TestFilmGrainValidateCountsWithValidPoints(t *testing.T) {
+	// Counts one past the array sizes, with increasing points so that only the
+	// count check can refuse them.
+	f := Format{3, 1, 1, 8}
+	inc := func(v []uint8) {
+		for i := range v {
+			v[i] = uint8(i + 1)
+		}
+	}
+	var g header.FilmGrain
+	inc(g.PointYValue[:])
+	g.NumYPoints = 15
+	if err := ValidateFilmGrain(&g, f); err != ErrFilmGrain {
+		t.Errorf("15 luma points: %v", err)
+	}
+	g = header.FilmGrain{}
+	inc(g.PointCbValue[:])
+	g.NumCbPoints = 11
+	if err := ValidateFilmGrain(&g, f); err != ErrFilmGrain {
+		t.Errorf("11 cb points: %v", err)
+	}
+	g = header.FilmGrain{}
+	inc(g.PointCrValue[:])
+	g.NumCrPoints = 11
+	if err := ValidateFilmGrain(&g, f); err != ErrFilmGrain {
+		t.Errorf("11 cr points: %v", err)
+	}
+}
+
+func TestFilmGrainMonoLeavesChromaGrainUntouched(t *testing.T) {
+	f := Format{1, 0, 0, 8}
+	fg := &header.FilmGrain{GrainSeed: 99, NumYPoints: 1, NumCbPoints: 1, NumCrPoints: 1}
+	src := fgPlanes(f, 16, 16, rand.New(rand.NewSource(2)))
+	var g Grain
+	if err := g.Apply(fg, f, false, 16, 16, src); err != nil {
+		t.Fatal(err)
+	}
+	for i := range g.cb {
+		if g.cb[i] != 0 || g.cr[i] != 0 {
+			t.Fatal("chroma grain generated for a monochrome picture")
+		}
+	}
+}
+
 func TestFilmGrainApplyRefusals(t *testing.T) {
 	f := Format{3, 1, 1, 8}
 	rng := rand.New(rand.NewSource(1))
