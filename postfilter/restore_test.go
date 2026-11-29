@@ -77,6 +77,7 @@ func TestRestoreIdentityAndCopy(t *testing.T) {
 	samePlanes(t, f, fh, out, cdef, "identity filters")
 
 	fh.Lr.UsesLr = false
+	in.LR[0].Units[0].Wiener[0] = [3]int8{9, 9, 9}
 	out = newPlanes(f, fh, func(p, y, x int) int { return 7 })
 	r.Restore(fh, f, in, cur, cdef, out)
 	samePlanes(t, f, fh, out, cdef, "no lr")
@@ -186,7 +187,7 @@ func TestRestoreStripeUsesPreCdefOutside(t *testing.T) {
 	in.LR[0].Units[0] = LRUnit{Type: header.RestoreWiener, Wiener: [2][3]int8{{0, 0, 0}, {0, 0, 0}}}
 	in.LR[0].Units[0].Wiener[0] = [3]int8{3, 0, 0} // vertical taps at +-3
 	cdef := newPlanes(f, fh, func(p, y, x int) int { return 100 })
-	cur := newPlanes(f, fh, func(p, y, x int) int { return 100 + y%2*50 + y/60*10 })
+	cur := newPlanes(f, fh, func(p, y, x int) int { return 100 + y })
 	out := newPlanes(f, fh, func(p, y, x int) int { return 0 })
 	var r Restorer
 	r.Restore(fh, f, in, cur, cdef, out)
