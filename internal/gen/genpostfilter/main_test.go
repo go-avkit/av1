@@ -2,9 +2,12 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -72,12 +75,21 @@ func TestRunRefusals(t *testing.T) {
 	if err := run(spec, scratch(t), io.Discard); err == nil {
 		t.Error("specification without tables accepted")
 	}
+	if err := run(filepath.Join(t.TempDir(), "absent.txt"), scratch(t), io.Discard); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("missing spec: %v", err)
+	}
+	var e bytes.Buffer
+	for _, args := range [][]string{{"a"}, {"a", "b", "c"}} {
+		if got := realMain(args, &e); got != 2 {
+			t.Errorf("%d args: exit %d", len(args), got)
+		}
+	}
 	lines := []string{"  Cdef_Directions[ 2 ] = { 1, 2 }"}
 	if _, err := render(lines, []group{{"int32 {", "Cdef_Directions"}}); err == nil {
 		t.Error("malformed element type accepted")
 	}
-	if _, err := render(lines, []group{{"int32", "Cdef_Directions Nope"}}); err == nil {
-		t.Error("absent table accepted")
+	if _, err := render(lines, []group{{"int32", "Cdef_Directions Nope"}}); err == nil || !strings.Contains(err.Error(), "Nope") {
+		t.Errorf("absent table: %v", err)
 	}
 	if _, err := render(lines, []group{{"int32", "Cdef_Directions"}}); err != nil {
 		t.Errorf("good table refused: %v", err)

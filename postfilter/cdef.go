@@ -123,9 +123,8 @@ func cdefDirection(f Format, in *Info, p *Plane, r, c int) (yDir, variance int) 
 
 // constrain is the constrain function of 7.15.3.
 func constrain(diff, threshold, damping int) int {
-	if threshold == 0 {
-		return 0
-	}
+	// The spec returns 0 first when threshold is 0. That case needs no
+	// branch: the Clip3 upper argument is then <= 0 and its lower bound is 0.
 	dampingAdj := max(0, damping-floorLog2(threshold))
 	v := clip3(0, abs(diff), threshold-(abs(diff)>>uint(dampingAdj)))
 	if diff < 0 {

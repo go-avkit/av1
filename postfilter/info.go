@@ -111,12 +111,9 @@ func abs(v int) int {
 	return v
 }
 
-func round2(x int, n uint) int {
-	if n == 0 {
-		return x
-	}
-	return (x + 1<<(n-1)) >> n
-}
+// round2 is Round2(x, n); for n = 0 the shift 1<<(n-1) wraps to 0 in Go, which
+// gives x, as the spec defines.
+func round2(x int, n uint) int { return (x + 1<<(n-1)) >> n }
 
 func floorLog2(x int) int {
 	s := 0
