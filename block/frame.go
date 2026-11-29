@@ -1,0 +1,250 @@
+package block
+
+import (
+	"errors"
+	"fmt"
+
+	"github.com/go-avkit/av1/header"
+)
+
+// Mv is a motion vector: [0] is the row (y) and [1] the column (x), in 1/8
+// luma samples.
+type Mv [2]int32
+
+// FrameState is what the reference frame update process (7.20) keeps of a
+// decoded frame for later frames, restricted to the syntax state: the motion
+// field (7.19) and the segmentation map.
+type FrameState struct {
+	MiRows, MiCols  int
+	FrameType       header.FrameType
+	OrderHint       uint32
+	SavedOrderHints [header.TotalRefsPerFrame]uint32
+	MfRefFrames     []int8 // MiRows*MiCols; -1 is NONE
+	MfMvs           []Mv   // MiRows*MiCols
+	SegmentIDs      []uint8
+}
+
+// Frame is the frame-level state tile decoding reads and writes: the
+// references, the motion field estimated from them and the block data the
+// reference frame update needs.
+type Frame struct {
+	seq *header.SequenceHeader
+	fh  *header.FrameHeader
+
+	refs    [header.RefsPerFrame]*FrameState // by ref_frame_idx, LAST_FRAME first
+	prevSeg []uint8
+	// mfmv is MotionFieldMvs[ref] on the 8x8 grid (w8 columns).
+	mfmv [header.TotalRefsPerFrame][]Mv
+	w8   int
+
+	refFrames []int8  // RefFrames: 2 per mi unit
+	mvs       []Mv    // Mvs: 2 per mi unit
+	segIDs    []uint8 // SegmentIds
+}
+
+// ErrNoReference is returned when an inter frame names a reference slot that
+// holds no decoded frame.
+var ErrNoReference = errors.New("block: reference slot is empty")
+
+// relDist is get_relative_dist (7.12.3).
+func relDist(seq *header.SequenceHeader, a, b uint32) int {
+	if !seq.EnableOrderHint {
+		return 0
+	}
+	diff := int(a) - int(b)
+	m := 1 << uint(seq.OrderHintBits-1)
+	return (diff & (m - 1)) - (diff & m)
+}
+
+// NewFrame prepares the decoding of one frame. slots holds the reference slots
+// (nil for an empty slot); it is read only for inter frames.
+func NewFrame(seq *header.SequenceHeader, fh *header.FrameHeader, slots [header.NumRefFrames]*FrameState) (*Frame, error) {
+	if fh.MiRows <= 0 || fh.MiCols <= 0 || int64(fh.MiRows)*int64(fh.MiCols) > maxMiUnits ||
+		fh.MiRows > maxMiDim || fh.MiCols > maxMiDim {
+		return nil, fmt.Errorf("block: frame of %dx%d mi units exceeds the caps", fh.MiCols, fh.MiRows)
+	}
+	f := &Frame{seq: seq, fh: fh}
+	n := fh.MiRows * fh.MiCols
+	f.refFrames = make([]int8, 2*n)
+	f.mvs = make([]Mv, 2*n)
+	f.segIDs = make([]uint8, n)
+	if !fh.FrameIsIntra {
+		for i := range f.refs {
+			idx := fh.RefFrameIdx[i]
+			if idx < 0 || idx >= header.NumRefFrames || slots[idx] == nil {
+				return nil, ErrNoReference
+			}
+			f.refs[i] = slots[idx]
+		}
+	}
+	// load_previous_segment_ids (6.8.2).
+	f.prevSeg = make([]uint8, n)
+	if fh.PrimaryRefFrame != header.PrimaryRefNone && fh.PrimaryRefFrame < header.RefsPerFrame && !fh.FrameIsIntra &&
+		fh.Seg.Enabled {
+		if p := f.refs[fh.PrimaryRefFrame]; p.MiRows == fh.MiRows && p.MiCols == fh.MiCols && len(p.SegmentIDs) == n {
+			copy(f.prevSeg, p.SegmentIDs)
+		}
+	} else if fh.PrimaryRefFrame != header.PrimaryRefNone && fh.PrimaryRefFrame < header.RefsPerFrame && fh.Seg.Enabled {
+		if idx := fh.RefFrameIdx[fh.PrimaryRefFrame]; idx >= 0 && idx < header.NumRefFrames {
+			if p := slots[idx]; p != nil && p.MiRows == fh.MiRows && p.MiCols == fh.MiCols && len(p.SegmentIDs) == n {
+				copy(f.prevSeg, p.SegmentIDs)
+			}
+		}
+	}
+	if fh.UseRefFrameMvs && !fh.FrameIsIntra {
+		f.motionFieldEstimation()
+	}
+	return f, nil
+}
+
+// motionFieldEstimation is the motion field estimation process (7.9).
+func (f *Frame) motionFieldEstimation() {
+	fh := f.fh
+	w8, h8 := fh.MiCols>>1, fh.MiRows>>1
+	f.w8 = w8
+	for ref := header.LastFrame; ref <= header.AltrefFrame; ref++ {
+		m := make([]Mv, w8*h8)
+		for i := range m {
+			m[i] = Mv{invalidMv, invalidMv}
+		}
+		f.mfmv[ref] = m
+	}
+	curGold := fh.OrderHints[header.GoldenFrame]
+	lastAlt := f.refs[0].SavedOrderHints[header.AltrefFrame]
+	if lastAlt != curGold {
+		f.project(header.LastFrame, -1)
+	}
+	refStamp := mfmvStackSize - 2
+	if relDist(f.seq, fh.OrderHints[header.BwdrefFrame], fh.OrderHint) > 0 {
+		if f.project(header.BwdrefFrame, 1) {
+			refStamp--
+		}
+	}
+	if relDist(f.seq, fh.OrderHints[header.Altref2Frame], fh.OrderHint) > 0 {
+		if f.project(header.Altref2Frame, 1) {
+			refStamp--
+		}
+	}
+	if relDist(f.seq, fh.OrderHints[header.AltrefFrame], fh.OrderHint) > 0 && refStamp >= 0 {
+		if f.project(header.AltrefFrame, 1) {
+			refStamp--
+		}
+	}
+	if refStamp >= 0 {
+		f.project(header.Last2Frame, -1)
+	}
+}
+
+func round2Signed(x int64, n uint) int64 {
+	if x >= 0 {
+		return (x + (1 << (n - 1))) >> n
+	}
+	return -((-x + (1 << (n - 1))) >> n)
+}
+
+// mvProjection is the get mv projection process (7.9.3).
+func mvProjection(mv Mv, num, den int) Mv {
+	cd := min(maxFrameDistance, den)
+	cn := min(max(num, -maxFrameDistance), maxFrameDistance)
+	var out Mv
+	for i := 0; i < 2; i++ {
+		s := round2Signed(int64(mv[i])*int64(cn)*int64(divMult[cd]), 14)
+		out[i] = int32(min(max(s, -(1<<14)+1), (1<<14)-1))
+	}
+	return out
+}
+
+// projectPos is project of the get block position process (7.9.4).
+func projectPos(v8, delta, dstSign, max8, maxOff8 int) (int, bool) {
+	base8 := (v8 >> 3) << 3
+	var off int
+	if delta >= 0 {
+		off = delta >> (3 + 1 + 2)
+	} else {
+		off = -((-delta) >> (3 + 1 + 2))
+	}
+	v8 += dstSign * off
+	ok := !(v8 < 0 || v8 >= max8 || v8 < base8-maxOff8 || v8 >= base8+8+maxOff8)
+	return v8, ok
+}
+
+// project is the projection process (7.9.2).
+func (f *Frame) project(src, dstSign int) bool {
+	fh := f.fh
+	s := f.refs[src-header.LastFrame]
+	w8, h8 := fh.MiCols>>1, fh.MiRows>>1
+	if s.MiRows != fh.MiRows || s.MiCols != fh.MiCols || s.FrameType == header.IntraOnlyFrame ||
+		s.FrameType == header.KeyFrame || len(s.MfRefFrames) != fh.MiRows*fh.MiCols {
+		return false
+	}
+	for y8 := 0; y8 < h8; y8++ {
+		for x8 := 0; x8 < w8; x8++ {
+			row, col := 2*y8+1, 2*x8+1
+			srcRef := int(s.MfRefFrames[row*fh.MiCols+col])
+			if srcRef <= header.IntraFrame {
+				continue
+			}
+			refToCur := relDist(f.seq, fh.OrderHints[src], fh.OrderHint)
+			refOffset := relDist(f.seq, fh.OrderHints[src], s.SavedOrderHints[srcRef])
+			if abs(refToCur) > maxFrameDistance || abs(refOffset) > maxFrameDistance || refOffset <= 0 {
+				continue
+			}
+			mv := s.MfMvs[row*fh.MiCols+col]
+			proj := mvProjection(mv, refToCur*dstSign, refOffset)
+			py, ok1 := projectPos(y8, int(proj[0]), dstSign, h8, maxOffsetHeight)
+			px, ok2 := projectPos(x8, int(proj[1]), dstSign, w8, maxOffsetWidth)
+			if !ok1 || !ok2 {
+				continue
+			}
+			for dst := header.LastFrame; dst <= header.AltrefFrame; dst++ {
+				refToDst := relDist(f.seq, fh.OrderHint, fh.OrderHints[dst])
+				f.mfmv[dst][py*w8+px] = mvProjection(mv, refToDst, refOffset)
+			}
+		}
+	}
+	return true
+}
+
+func abs(x int) int {
+	if x < 0 {
+		return -x
+	}
+	return x
+}
+
+// State runs the motion field motion vector storage process (7.19) and
+// returns what the reference frame update process (7.20) saves. Call it after
+// every tile of the frame is decoded.
+func (f *Frame) State() *FrameState {
+	fh := f.fh
+	n := fh.MiRows * fh.MiCols
+	st := &FrameState{
+		MiRows: fh.MiRows, MiCols: fh.MiCols, FrameType: fh.FrameType, OrderHint: fh.OrderHint,
+		SavedOrderHints: fh.OrderHints,
+		MfRefFrames:     make([]int8, n),
+		MfMvs:           make([]Mv, n),
+		SegmentIDs:      make([]uint8, n),
+	}
+	for i := 0; i < n; i++ {
+		st.MfRefFrames[i] = refNone
+		for list := 0; list < 2; list++ {
+			r := int(f.refFrames[2*i+list])
+			if r <= header.IntraFrame {
+				continue
+			}
+			if relDist(f.seq, fh.OrderHints[r], fh.OrderHint) < 0 {
+				mv := f.mvs[2*i+list]
+				if abs(int(mv[0])) <= refMvsLimit && abs(int(mv[1])) <= refMvsLimit {
+					st.MfRefFrames[i] = int8(r)
+					st.MfMvs[i] = mv
+				}
+			}
+		}
+	}
+	if fh.Seg.Enabled && !fh.Seg.UpdateMap {
+		copy(st.SegmentIDs, f.prevSeg)
+	} else {
+		copy(st.SegmentIDs, f.segIDs)
+	}
+	return st
+}
