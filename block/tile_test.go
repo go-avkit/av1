@@ -77,8 +77,25 @@ func FuzzDecodeTile(f *testing.F) {
 	f.Add(byte(0), []byte{})
 	f.Add(byte(0), []byte{0xff, 0xff})
 	f.Fuzz(func(t *testing.T, v byte, data []byte) {
-		for _, dim := range [][2]int{{16, 16}, {37, 21}, {1, 1}, {33, 70}} {
+		for i, dim := range [][2]int{{16, 16}, {37, 21}, {1, 1}, {33, 70}, {16, 16}, {37, 21}} {
 			seq, fh := synth(v, dim[0], dim[1])
+			seq.EnableIntraEdgeFilter = true
+			switch {
+			case i == 4: // quantiser matrices, every level in turn
+				fh.Quant.UsingQMatrix = true
+				for p := range fh.SegQMLevel {
+					for s := range fh.SegQMLevel[p] {
+						fh.SegQMLevel[p][s] = (int(v) + p + s) % 16
+					}
+				}
+			case i == 5: // lossless: the Walsh-Hadamard path
+				fh.Quant.BaseQIdx = 0
+				fh.CodedLossless = true
+				fh.TxMode = header.Only4x4
+				for s := range fh.LosslessArray {
+					fh.LosslessArray[s] = true
+				}
+			}
 			var cdf entropy.CDFs
 			cdf.InitDefaults(fh.Quant.BaseQIdx)
 			cdf.ResetTile()
