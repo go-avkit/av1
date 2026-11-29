@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,6 +85,41 @@ func TestRunRefusals(t *testing.T) {
 	// An unwritable destination is refused.
 	if err := run(specPath(t), t.TempDir(), io.Discard); err == nil {
 		t.Error("missing output directory accepted")
+	}
+}
+
+func TestRunErrorsAreTheirOwn(t *testing.T) {
+	// A missing specification is reported as such, not as a table that is
+	// absent from empty text.
+	err := run(filepath.Join(t.TempDir(), "absent.txt"), scratchRoot(t), io.Discard)
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("missing spec: %v", err)
+	}
+	// An unwritable entropy file is reported although the block file could be
+	// written.
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "block"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(specPath(t), root, io.Discard); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("no entropy directory: %v", err)
+	}
+	// A CDF name list that lacks a coefficient table is reported by run.
+	saved := cdfNames
+	defer func() { cdfNames = saved }()
+	cdfNames = cdfNames[:len(cdfNames)-1]
+	if err := run(specPath(t), scratchRoot(t), io.Discard); err == nil {
+		t.Error("incomplete CDF name list accepted")
+	}
+}
+
+func TestWriteRefusesInvalidGo(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "x.go")
+	if err := write(p, "this is not go"); err == nil {
+		t.Fatal("invalid source written")
+	}
+	if _, err := os.Stat(p); err == nil {
+		t.Fatal("a file was left behind")
 	}
 }
 
