@@ -111,9 +111,7 @@ func (d *Decoder) obu(o obu.OBU) error {
 	if err != nil {
 		return fmt.Errorf("av1: OBU type %d: %w", o.Type, err)
 	}
-	if res.Dropped {
-		return nil
-	}
+	// A dropped OBU (res.Dropped) carries neither a frame nor tiles.
 	if res.Frame != nil && !res.FrameCopy && o.Type != obu.TypeTileGroup {
 		if err := supported(res.Frame); err != nil {
 			return err
