@@ -78,10 +78,10 @@ func framePlanes(seq *header.SequenceHeader, f *block.Frame) *[3]postfilter.Plan
 // checkPostFilters runs the post-filters over one reconstructed frame and
 // compares every stage and the output with the golden. The first diverging
 // stage is named.
-func checkPostFilters(pf *postfilter.Pipeline, seq *header.SequenceHeader, fh *header.FrameHeader, f *block.Frame, g *s4Frame, bad func(string, ...any)) {
+func checkPostFilters(pf *postfilter.Pipeline, seq *header.SequenceHeader, fh *header.FrameHeader, f *block.Frame, g *s4Frame, bad func(string, ...any)) *[3]postfilter.Plane {
 	if seq.Color.BitDepth != g.BitDepth {
 		bad("frame %d: bit depth %d, golden %d", g.DecodeIndex, seq.Color.BitDepth, g.BitDepth)
-		return
+		return nil
 	}
 	stages := map[string]s4Stage{}
 	for _, s := range g.Stages {
@@ -120,9 +120,9 @@ func checkPostFilters(pf *postfilter.Pipeline, seq *header.SequenceHeader, fh *h
 	res, err := pf.Run(seq, fh, f.Info(), curr, obs)
 	if err != nil {
 		bad("frame %d: post-filters: %v", g.DecodeIndex, err)
-		return
+		return nil
 	}
-	if len(g.Outputs) == 0 {
+	if len(g.Outputs) == 0 && fh.ShowFrame {
 		bad("frame %d: golden has no output", g.DecodeIndex)
 	}
 	w, h := fh.UpscaledWidth, fh.FrameHeight
@@ -137,6 +137,7 @@ func checkPostFilters(pf *postfilter.Pipeline, seq *header.SequenceHeader, fh *h
 			note("output.film_grain", fmt.Sprintf("output %d: film_grain_applied %v, header apply_grain %v", i, o.FilmGrainApplied, fh.FilmGrain.ApplyGrain))
 		}
 	}
+	return res.Frame
 }
 
 // TestPostFilterGoldens decodes every vector of goldens/s4 and compares each
@@ -192,13 +193,14 @@ func TestPostFilterGoldens(t *testing.T) {
 			var fails []string
 			bad := func(format string, a ...any) { fails = append(fails, fmt.Sprintf(format, a...)) }
 			seen := map[int]bool{}
-			runVectorFrames(t, data, &g1, bad, func(idx int, seq *header.SequenceHeader, fh *header.FrameHeader, fr *block.Frame) {
+			runVectorFrames(t, data, &g1, bad, func(idx int, seq *header.SequenceHeader, fh *header.FrameHeader, fr *block.Frame) *[3]postfilter.Plane {
 				for i := range g4.Frames {
 					if g4.Frames[i].DecodeIndex == idx {
 						seen[idx] = true
-						checkPostFilters(pf, seq, fh, fr, &g4.Frames[i], bad)
+						return checkPostFilters(pf, seq, fh, fr, &g4.Frames[i], bad)
 					}
 				}
+				return nil
 			})
 			for _, fg := range g4.Frames {
 				if !seen[fg.DecodeIndex] {

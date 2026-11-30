@@ -13,6 +13,7 @@ import (
 	"github.com/go-avkit/av1/entropy"
 	"github.com/go-avkit/av1/header"
 	"github.com/go-avkit/av1/obu"
+	"github.com/go-avkit/av1/postfilter"
 )
 
 func cleanroomDir() string {
@@ -180,7 +181,7 @@ func runVector(t *testing.T, data []byte, g *s1Golden, bad func(string, ...any))
 
 // runVectorFrames is runVector that also calls onFrame with every frame whose
 // tiles all decoded, once the frame is complete (before its state is saved).
-func runVectorFrames(t *testing.T, data []byte, g *s1Golden, bad func(string, ...any), onFrame func(index int, seq *header.SequenceHeader, fh *header.FrameHeader, f *block.Frame)) {
+func runVectorFrames(t *testing.T, data []byte, g *s1Golden, bad func(string, ...any), onFrame func(index int, seq *header.SequenceHeader, fh *header.FrameHeader, f *block.Frame) *[3]postfilter.Plane) {
 	tus, err := readIVF(data)
 	if err != nil {
 		t.Fatal(err)
@@ -201,8 +202,9 @@ func runVectorFrames(t *testing.T, data []byte, g *s1Golden, bad func(string, ..
 		if broken {
 			return
 		}
+		var pic *[3]postfilter.Plane
 		if onFrame != nil {
-			onFrame(fs.index, fs.seq, fs.fh, fs.frame)
+			pic = onFrame(fs.index, fs.seq, fs.fh, fs.frame)
 		}
 		final := fs.base
 		if !fs.fh.DisableFrameEndUpdateCdf && fs.saved != nil {
@@ -225,9 +227,13 @@ func runVectorFrames(t *testing.T, data []byte, g *s1Golden, bad func(string, ..
 		st := fs.frame.State()
 		// The syntax goldens carry no pictures: references predict from grey
 		// planes, which exercises the same syntax.
-		for p := range st.Pix {
-			st.Stride[p] = st.UpscaledWidth
-			st.Pix[p] = make([]uint16, st.UpscaledWidth*st.FrameHeight)
+		if pic != nil {
+			st.StorePixels(pic, fs.seq.Color.NumPlanes)
+		} else {
+			for p := range st.Pix {
+				st.Stride[p] = st.UpscaledWidth
+				st.Pix[p] = make([]uint16, st.UpscaledWidth*st.FrameHeight)
+			}
 		}
 		for i := 0; i < 8; i++ {
 			if fs.fh.RefreshFrameFlags&(1<<i) != 0 {
