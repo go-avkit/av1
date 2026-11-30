@@ -119,9 +119,8 @@ func ResolveDivisor(d int64) (divShift int, divFactor int64) {
 }
 
 func r2s64(x int64, n uint) int64 {
-	if n == 0 {
-		return x
-	}
+	// For n == 0, 1<<(n-1) shifts by a huge count and is 0 in Go, so both
+	// branches return x (TestR2s64 pins n == 0).
 	if x >= 0 {
 		return (x + 1<<(n-1)) >> n
 	}

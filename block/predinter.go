@@ -252,9 +252,10 @@ func (t *tile) distanceWeights(cand *miInfo) (fwd, bck int32) {
 	if d0 <= d1 {
 		order = 1
 	}
-	if d0 == 0 || d1 == 0 {
-		return quantDistLookup[3][order], quantDistLookup[3][1-order]
-	}
+	// The spec special-cases d0 == 0 || d1 == 0 with the weights of row 3. With
+	// a zero distance neither comparison below can hold (d0*c0 is 0 or d1*c1
+	// is 0 and the other side is not negative), so the loop ends at i == 3 and
+	// yields the same weights; TestDistanceWeights pins those cases.
 	i := 0
 	for ; i < 3; i++ {
 		c0, c1 := quantDistWeight[i][order], quantDistWeight[i][1-order]
