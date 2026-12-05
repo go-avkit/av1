@@ -246,6 +246,13 @@ func TestWriteFuzzCorpus(t *testing.T) {
 			if err := os.WriteFile(filepath.Join("testdata", "key66x66.tu"), tus[0], 0o644); err != nil {
 				t.Fatal(err)
 			}
+			// inter temporal units, to be decoded after the key frame
+			for i := 1; i <= 3 && i < len(tus) && name == "av1-1-b8-01-size-66x66"; i++ {
+				body := fmt.Sprintf("go test fuzz v1\n[]byte(%q)\n", tus[i])
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%s-inter%d", name, i)), []byte(body), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
 		}
 	}
 }
@@ -257,6 +264,9 @@ func FuzzDecode(f *testing.F) {
 	f.Add([]byte{0x0a, 0x0b, 0x00, 0x00, 0x00, 0x24, 0x4f, 0x7e, 0x7f, 0x00, 0x00})
 	f.Fuzz(func(t *testing.T, tu []byte) {
 		d := av1.Decoder{Limits: av1.Limits{Header: header.Limits{MaxPicSize: 1 << 16, MaxHSize: 1024, MaxVSize: 1024}}}
+		if key, err := os.ReadFile(filepath.Join("testdata", "key66x66.tu")); err == nil {
+			d.Decode(key) // a live key frame for inter frames to refer to
+		}
 		pics, _ := d.Decode(tu)
 		for _, p := range pics {
 			for pl := 0; pl < p.NumPlanes; pl++ {
