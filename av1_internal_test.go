@@ -37,15 +37,111 @@ func TestKeyFrameDecodes(t *testing.T) {
 	}
 }
 
-func TestSupported(t *testing.T) {
-	if err := supported(&header.FrameHeader{FrameIsIntra: true}); err != nil {
+func shown(t *testing.T) (*Decoder, *header.FrameHeader) {
+	t.Helper()
+	d := &Decoder{}
+	if _, err := d.Decode(keyFrame(t)); err != nil {
 		t.Fatal(err)
 	}
-	if err := supported(&header.FrameHeader{ShowExistingFrame: true, FrameIsIntra: true}); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("show_existing_frame: %v", err)
+	d.pics = d.pics[:0]
+	return d, &header.FrameHeader{FrameToShowMapIdx: 0, UpscaledWidth: 66, FrameHeight: 66, FrameType: header.InterFrame}
+}
+
+func TestShowExistingEmptySlot(t *testing.T) {
+	var d Decoder
+	err := d.showExisting(&header.FrameHeader{FrameToShowMapIdx: 3})
+	if !errors.Is(err, block.ErrNoReference) {
+		t.Fatalf("empty slot: %v", err)
 	}
-	if err := supported(&header.FrameHeader{}); !errors.Is(err, ErrUnsupported) {
-		t.Fatalf("inter frame: %v", err)
+}
+
+func TestShowExistingFilmGrainError(t *testing.T) {
+	d, fh := shown(t)
+	fh.FilmGrain.ApplyGrain, fh.FilmGrain.NumYPoints = true, 15
+	if err := d.showExisting(fh); !errors.Is(err, postfilter.ErrFilmGrain) || len(d.pics) != 0 {
+		t.Fatalf("%d pictures, %v", len(d.pics), err)
+	}
+}
+
+func TestShowExistingRefusesAMismatchedSlot(t *testing.T) {
+	d, fh := shown(t)
+	fh.UpscaledWidth = 130
+	if err := d.showExisting(fh); !errors.Is(err, block.ErrBadReference) || len(d.pics) != 0 {
+		t.Fatalf("size mismatch: %d pictures, %v", len(d.pics), err)
+	}
+	d, fh = shown(t)
+	fh.FilmGrain.ApplyGrain = true
+	d.states[0].BitDepth = 10
+	if err := d.showExisting(fh); !errors.Is(err, block.ErrBadReference) || len(d.pics) != 0 {
+		t.Fatalf("bit depth mismatch: %d pictures, %v", len(d.pics), err)
+	}
+	d, fh = shown(t)
+	fh.FilmGrain.ApplyGrain = true
+	d.states[0].Pix[1] = nil
+	if err := d.showExisting(fh); !errors.Is(err, block.ErrBadReference) || len(d.pics) != 0 {
+		t.Fatalf("format mismatch: %d pictures, %v", len(d.pics), err)
+	}
+}
+
+func TestShowExistingOutputsTheSlot(t *testing.T) {
+	d, fh := shown(t)
+	other := &block.FrameState{}
+	d.states[3] = other
+	if err := d.showExisting(fh); err != nil || len(d.pics) != 1 {
+		t.Fatalf("%d pictures, %v", len(d.pics), err)
+	}
+	p := d.pics[0]
+	if p.Width != 66 || p.Planes[0].W != 66 || p.Planes[1].W != 33 || p.GrainApplied {
+		t.Fatalf("%+v", p)
+	}
+	if d.states[3] != other || len(d.free) != 0 {
+		t.Fatal("a shown inter frame must not touch the slots")
+	}
+}
+
+func TestShowExistingKeyFrameReloadsEverySlot(t *testing.T) {
+	d, fh := shown(t)
+	fh.FrameType = header.KeyFrame
+	old := &block.FrameState{}
+	d.states[3], d.slots[3] = old, nil
+	if err := d.showExisting(fh); err != nil {
+		t.Fatal(err)
+	}
+	for i := range d.states {
+		if d.states[i] != d.states[0] || d.slots[i] != d.slots[0] {
+			t.Fatalf("slot %d not reloaded", i)
+		}
+	}
+	if len(d.free) != 1 || d.free[0] != old {
+		t.Fatalf("free list %v, want the replaced state", d.free)
+	}
+}
+
+func TestFreeList(t *testing.T) {
+	var d Decoder
+	if d.takeFree() != nil {
+		t.Fatal("empty free list returned a state")
+	}
+	a, b, c := &block.FrameState{}, &block.FrameState{}, &block.FrameState{}
+	d.states[0] = c
+	d.release([]*block.FrameState{a, nil, a, b, c})
+	if len(d.free) != 2 || d.takeFree() != b || d.takeFree() != a || d.takeFree() != nil {
+		t.Fatal("release keeps duplicates, nil or referenced states")
+	}
+}
+
+func TestSpatialLayers(t *testing.T) {
+	if new(Decoder).spatialLayers() != 1 {
+		t.Fatal("no sequence")
+	}
+	d, _ := shown(t)
+	seq := d.hd.Sequence()
+	seq.OperatingPoints = []header.OperatingPoint{{Idc: 0x303}, {Idc: 0x103}, {Idc: 0}}
+	for op, want := range map[int]int{0: 2, 1: 1, 2: 1, -1: 1, 3: 1, 99: 1} {
+		d.OperatingPoint = op
+		if got := d.spatialLayers(); got != want {
+			t.Errorf("operating point %d: %d layers, want %d", op, got, want)
+		}
 	}
 }
 

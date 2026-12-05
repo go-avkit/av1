@@ -152,6 +152,29 @@ func (p *Pipeline) Run(seq *header.SequenceHeader, fh *header.FrameHeader, in *I
 	return res, nil
 }
 
+// Show produces the output of a show_existing_frame: the stored picture src
+// (UpscaledWidth x FrameHeight) with film grain applied when fh carries it.
+// The result aliases pipeline storage (or src when there is no grain).
+func (p *Pipeline) Show(seq *header.SequenceHeader, fh *header.FrameHeader, src *[3]Plane) (*[3]Plane, error) {
+	if !fh.FilmGrain.ApplyGrain {
+		return src, nil
+	}
+	f := Format{NumPlanes: seq.Color.NumPlanes, SubX: int(seq.Color.SubsamplingX), SubY: int(seq.Color.SubsamplingY), BitDepth: seq.Color.BitDepth}
+	outA := &p.outV
+	for pl := 0; pl < f.NumPlanes; pl++ {
+		w, h := PlaneDims(fh, f, pl)
+		o := p.plane(bufOut, pl, w, h)
+		for y := 0; y < h; y++ {
+			copy(o.Pix[y*o.Stride:y*o.Stride+w], src[pl].Pix[y*src[pl].Stride:y*src[pl].Stride+w])
+		}
+		outA[pl] = *o
+	}
+	if err := p.grain.Apply(&fh.FilmGrain, f, seq.Color.MatrixCoefficients == 0, fh.UpscaledWidth, fh.FrameHeight, outA); err != nil {
+		return nil, err
+	}
+	return outA, nil
+}
+
 // sub returns the subsampling shift of plane pl: 0 for luma.
 func sub(s, pl int) int {
 	if pl == 0 {

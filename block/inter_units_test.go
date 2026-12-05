@@ -293,6 +293,21 @@ func TestAddSample(t *testing.T) {
 			t.Errorf("samples %d scanned %d", tl.b.numSamples, tl.b.numSamplesScanned)
 		}
 	})
+	t.Run("invalid after the first is not recorded", func(t *testing.T) {
+		tl := setup()
+		mark(tl, 3, 4, Mv{200, 200})
+		tl.addSample(-1, 0)
+		first := tl.b.candList[0]
+		if first == ([4]int32{}) {
+			t.Fatal("the first scanned sample is recorded even when invalid")
+		}
+		tl.b.numSamplesScanned = 1
+		tl.b.candList[0] = [4]int32{}
+		tl.addSample(-1, 0)
+		if tl.b.candList[0] != ([4]int32{}) || tl.b.numSamplesScanned != 2 {
+			t.Errorf("candList %v scanned %d", tl.b.candList[0], tl.b.numSamplesScanned)
+		}
+	})
 	t.Run("full", func(t *testing.T) {
 		tl := setup()
 		mark(tl, 3, 4, Mv{})

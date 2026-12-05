@@ -9,6 +9,8 @@ package av1
 
 import (
 	"fmt"
+	"math/bits"
+	"slices"
 
 	"github.com/go-avkit/av1/block"
 	"github.com/go-avkit/av1/entropy"
@@ -61,6 +63,7 @@ type Decoder struct {
 	pf      postfilter.Pipeline
 	slots   [header.NumRefFrames]*entropy.CDFs
 	states  [header.NumRefFrames]*block.FrameState
+	free    []*block.FrameState
 	cur     *pending
 	pics    []Picture
 }
@@ -96,7 +99,22 @@ func (d *Decoder) Decode(tu []byte) ([]Picture, error) {
 			return d.pics, err
 		}
 	}
+	// Spec 7.18.1: with several spatial layers in the operating point, only
+	// the highest layer of the temporal unit (its last shown frame) is output.
+	if n := len(d.pics); n > 1 && d.spatialLayers() > 1 {
+		d.pics[0] = d.pics[n-1]
+		d.pics = d.pics[:1]
+	}
 	return d.pics, nil
+}
+
+// spatialLayers is the number of spatial layers of the operating point.
+func (d *Decoder) spatialLayers() int {
+	seq := d.hd.Sequence()
+	if seq == nil || d.OperatingPoint < 0 || d.OperatingPoint >= len(seq.OperatingPoints) {
+		return 1
+	}
+	return max(1, bits.OnesCount16(seq.OperatingPoints[d.OperatingPoint].Idc>>8))
 }
 
 // at calls the test hook, if any, at a point of the frame's life.
@@ -113,8 +131,8 @@ func (d *Decoder) obu(o obu.OBU) error {
 	}
 	// A dropped OBU (res.Dropped) carries neither a frame nor tiles.
 	if res.Frame != nil && !res.FrameCopy && o.Type != obu.TypeTileGroup {
-		if err := supported(res.Frame); err != nil {
-			return err
+		if res.Frame.ShowExistingFrame {
+			return d.showExisting(res.Frame)
 		}
 		if err := d.start(res.Frame); err != nil {
 			return err
@@ -144,15 +162,66 @@ func (d *Decoder) obu(o obu.OBU) error {
 	return nil
 }
 
-// supported refuses the frames this decoder cannot decode yet.
-func supported(fh *header.FrameHeader) error {
-	if fh.ShowExistingFrame {
-		return fmt.Errorf("av1: show_existing_frame: %w", ErrUnsupported)
+// showExisting outputs the frame held by slot FrameToShowMapIdx (7.21). A shown
+// key frame also reloads every slot from it.
+func (d *Decoder) showExisting(fh *header.FrameHeader) error {
+	idx := fh.FrameToShowMapIdx
+	st := d.states[idx]
+	if st == nil {
+		return block.ErrNoReference
 	}
-	if !fh.FrameIsIntra {
-		return fmt.Errorf("av1: inter frame: %w", ErrUnsupported)
+	seq := d.hd.Sequence()
+	col := &seq.Color
+	if !st.HoldsPlanesFor(seq, fh) {
+		return block.ErrBadReference
+	}
+	var planes [3]postfilter.Plane
+	f := postfilter.Format{NumPlanes: col.NumPlanes, SubX: int(col.SubsamplingX), SubY: int(col.SubsamplingY), BitDepth: col.BitDepth}
+	for p := 0; p < col.NumPlanes; p++ {
+		w, h := postfilter.PlaneDims(fh, f, p)
+		planes[p] = postfilter.Plane{Pix: st.Pix[p], Stride: st.Stride[p], W: w, H: h}
+	}
+	out, err := d.pf.Show(seq, fh, &planes)
+	if err != nil {
+		return fmt.Errorf("av1: film grain: %w", err)
+	}
+	d.pics = append(d.pics, Picture{
+		Width: fh.UpscaledWidth, Height: fh.FrameHeight,
+		BitDepth: col.BitDepth, NumPlanes: col.NumPlanes,
+		SubX: int(col.SubsamplingX), SubY: int(col.SubsamplingY),
+		Planes: *out, FrameType: fh.FrameType, GrainApplied: fh.FilmGrain.ApplyGrain,
+	})
+	if fh.FrameType == header.KeyFrame {
+		old := d.states
+		cdf := d.slots[idx]
+		for i := range d.slots {
+			d.slots[i], d.states[i] = cdf, st
+		}
+		d.release(old[:])
 	}
 	return nil
+}
+
+// takeFree returns a frame state no reference slot holds, or nil.
+func (d *Decoder) takeFree() *block.FrameState {
+	n := len(d.free)
+	if n == 0 {
+		return nil
+	}
+	st := d.free[n-1]
+	d.free = d.free[:n-1]
+	return st
+}
+
+// release puts the states in old that no slot references any more on the free
+// list.
+func (d *Decoder) release(old []*block.FrameState) {
+	for i, st := range old {
+		if st == nil || slices.Contains(d.states[:], st) || slices.Contains(old[:i], st) {
+			continue
+		}
+		d.free = append(d.free, st)
+	}
 }
 
 // start prepares the decoding of the frame fh.
@@ -186,13 +255,6 @@ func (d *Decoder) finish(c *pending) error {
 		final = *c.saved
 	}
 	final.ClearCounters()
-	st := c.frame.State()
-	for i := range d.slots {
-		if c.fh.RefreshFrameFlags&(1<<uint(i)) != 0 {
-			cc := final
-			d.slots[i], d.states[i] = &cc, st
-		}
-	}
 	var curr [3]postfilter.Plane
 	for p := 0; p < c.seq.Color.NumPlanes; p++ {
 		pix, stride, w, h := c.frame.Plane(p)
@@ -202,6 +264,18 @@ func (d *Decoder) finish(c *pending) error {
 	res, err := d.pf.Run(c.seq, c.fh, c.frame.Info(), &curr, nil)
 	if err != nil {
 		return fmt.Errorf("av1: post-filter: %w", err)
+	}
+	if c.fh.RefreshFrameFlags != 0 {
+		st := c.frame.StateInto(d.takeFree())
+		st.StorePixels(res.Frame, c.seq.Color.NumPlanes)
+		old := d.states
+		for i := range d.slots {
+			if c.fh.RefreshFrameFlags&(1<<uint(i)) != 0 {
+				cc := final
+				d.slots[i], d.states[i] = &cc, st
+			}
+		}
+		d.release(old[:])
 	}
 	if !c.fh.ShowFrame {
 		return nil

@@ -667,6 +667,13 @@ func (t *tile) addSample(deltaRow, deltaCol int) {
 	// The spec also stores the first candidate when it is not valid (CandList),
 	// which only the warp fit reads; the syntax needs the counts.
 	b.numSamplesScanned++
+	if !valid && b.numSamplesScanned > 1 {
+		return
+	}
+	candH4, candW4 := Num4x4BlocksHigh[c.miSize], Num4x4BlocksWide[c.miSize]
+	candRow, candCol := mvRow&^(candH4-1), mvCol&^(candW4-1)
+	midY, midX := int32(candRow*4+candH4*2-1), int32(candCol*4+candW4*2-1)
+	b.candList[b.numSamples] = [4]int32{midY * 8, midX * 8, midY*8 + c.mvs[0][0], midX*8 + c.mvs[0][1]}
 	if valid {
 		b.numSamples++
 	}

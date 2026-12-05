@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-avkit/av1/block"
 	"github.com/go-avkit/av1/header"
+	"github.com/go-avkit/av1/postfilter"
 )
 
 type s2Planes map[string]string
@@ -182,13 +183,14 @@ func TestIntraReconGoldens(t *testing.T) {
 			var fails []string
 			bad := func(format string, a ...any) { fails = append(fails, fmt.Sprintf(format, a...)) }
 			seen := map[int]bool{}
-			runVectorFrames(t, data, &g1, bad, func(idx int, seq *header.SequenceHeader, fh *header.FrameHeader, fr *block.Frame) {
+			runVectorFrames(t, data, &g1, bad, func(idx int, seq *header.SequenceHeader, fh *header.FrameHeader, fr *block.Frame) *[3]postfilter.Plane {
 				for i := range g2.Frames {
 					if g2.Frames[i].DecodeIndex == idx {
 						seen[idx] = true
 						checkIntraFrame(seq, fh, fr, &g2.Frames[i], bad)
 					}
 				}
+				return nil
 			})
 			for _, fg := range g2.Frames {
 				if !seen[fg.DecodeIndex] {
