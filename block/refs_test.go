@@ -81,6 +81,7 @@ func TestNewFrameRefusesAMismatchedReference(t *testing.T) {
 	seq := refSeq()
 	fh := baseHeader()
 	fh.FrameIsIntra = false
+	fh.FrameWidth, fh.FrameHeight = 16, 16
 	var slots [header.NumRefFrames]*FrameState
 	good := fitState(16, 16)
 	good.MiRows, good.MiCols = 4, 4
@@ -93,6 +94,44 @@ func TestNewFrameRefusesAMismatchedReference(t *testing.T) {
 	slots[0] = bad
 	if _, err := NewFrame(seq, fh, slots); !errors.Is(err, ErrBadReference) {
 		t.Fatalf("a short reference: %v", err)
+	}
+}
+
+// The reference-scale limits of 5.9.7: 2*FrameWidth >= RefUpscaledWidth,
+// 2*FrameHeight >= RefFrameHeight, FrameWidth <= 16*RefUpscaledWidth,
+// FrameHeight <= 16*RefFrameHeight; both sides of each bound.
+func TestNewFrameRefusesAnOutOfScaleReference(t *testing.T) {
+	seq := refSeq()
+	for _, c := range []struct {
+		name         string
+		fw, fh       int
+		rw, rh       int
+		wantAccepted bool
+	}{
+		{"same size", 16, 16, 16, 16, true},
+		{"ref twice as wide", 16, 16, 32, 16, true},
+		{"ref wider than twice", 16, 16, 33, 16, false},
+		{"ref twice as tall", 16, 16, 16, 32, true},
+		{"ref taller than twice", 16, 16, 16, 33, false},
+		{"ref 16 times smaller in width", 16, 16, 1, 16, true},
+		{"ref more than 16 times smaller in width", 17, 16, 1, 16, false},
+		{"ref 16 times smaller in height", 16, 16, 16, 1, true},
+		{"ref more than 16 times smaller in height", 16, 17, 16, 1, false},
+	} {
+		fh := baseHeader()
+		fh.FrameIsIntra = false
+		fh.FrameWidth, fh.FrameHeight = c.fw, c.fh
+		var slots [header.NumRefFrames]*FrameState
+		st := fitState(c.rw, c.rh)
+		st.MiRows, st.MiCols = fh.MiRows, fh.MiCols
+		slots[0] = st
+		_, err := NewFrame(seq, fh, slots)
+		if c.wantAccepted && err != nil {
+			t.Errorf("%s: refused: %v", c.name, err)
+		}
+		if !c.wantAccepted && !errors.Is(err, ErrBadReference) {
+			t.Errorf("%s: %v, want ErrBadReference", c.name, err)
+		}
 	}
 }
 

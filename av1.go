@@ -172,6 +172,9 @@ func (d *Decoder) showExisting(fh *header.FrameHeader) error {
 	}
 	seq := d.hd.Sequence()
 	col := &seq.Color
+	if !st.HoldsPlanesFor(seq, fh) {
+		return block.ErrBadReference
+	}
 	var planes [3]postfilter.Plane
 	f := postfilter.Format{NumPlanes: col.NumPlanes, SubX: int(col.SubsamplingX), SubY: int(col.SubsamplingY), BitDepth: col.BitDepth}
 	for p := 0; p < col.NumPlanes; p++ {

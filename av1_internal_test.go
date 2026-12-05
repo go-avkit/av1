@@ -63,6 +63,20 @@ func TestShowExistingFilmGrainError(t *testing.T) {
 	}
 }
 
+func TestShowExistingRefusesAMismatchedSlot(t *testing.T) {
+	d, fh := shown(t)
+	fh.UpscaledWidth = 130
+	if err := d.showExisting(fh); !errors.Is(err, block.ErrBadReference) || len(d.pics) != 0 {
+		t.Fatalf("size mismatch: %d pictures, %v", len(d.pics), err)
+	}
+	d, fh = shown(t)
+	fh.FilmGrain.ApplyGrain = true
+	d.states[0].Pix[1] = nil
+	if err := d.showExisting(fh); !errors.Is(err, block.ErrBadReference) || len(d.pics) != 0 {
+		t.Fatalf("format mismatch: %d pictures, %v", len(d.pics), err)
+	}
+}
+
 func TestShowExistingOutputsTheSlot(t *testing.T) {
 	d, fh := shown(t)
 	other := &block.FrameState{}

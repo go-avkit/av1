@@ -108,6 +108,19 @@ func (st *FrameState) holdsPlanes(seq *header.SequenceHeader) bool {
 	return true
 }
 
+// scaleInBounds is the reference-scale conformance requirement of 7.21 /
+// 5.9.7: the reference may be at most 2x larger and 16x smaller than the frame.
+func scaleInBounds(fh *header.FrameHeader, st *FrameState) bool {
+	return 2*fh.FrameWidth >= st.UpscaledWidth && 2*fh.FrameHeight >= st.FrameHeight &&
+		fh.FrameWidth <= 16*st.UpscaledWidth && fh.FrameHeight <= 16*st.FrameHeight
+}
+
+// HoldsPlanesFor reports whether the state keeps planes of seq's format sized
+// to the frame header's upscaled width and height.
+func (st *FrameState) HoldsPlanesFor(seq *header.SequenceHeader, fh *header.FrameHeader) bool {
+	return st != nil && st.UpscaledWidth == fh.UpscaledWidth && st.FrameHeight == fh.FrameHeight && st.holdsPlanes(seq)
+}
+
 // relDist is get_relative_dist (7.12.3).
 func relDist(seq *header.SequenceHeader, a, b uint32) int {
 	if !seq.EnableOrderHint {
@@ -163,7 +176,7 @@ func NewFrame(seq *header.SequenceHeader, fh *header.FrameHeader, slots [header.
 			if idx < 0 || idx >= header.NumRefFrames || slots[idx] == nil {
 				return nil, ErrNoReference
 			}
-			if !slots[idx].holdsPlanes(seq) {
+			if !slots[idx].holdsPlanes(seq) || !scaleInBounds(fh, slots[idx]) {
 				return nil, ErrBadReference
 			}
 			f.refs[i] = slots[idx]
