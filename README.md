@@ -2,11 +2,17 @@
 
 Clean-room AV1 decoder in pure Go. No cgo, no assembly, no third-party runtime dependency.
 
-**Status: stage S4 of S0-S8 (intra-only decoding with every post-filter).** The
-module decodes key frames and intra-only frames to pixels: deblocking, CDEF,
-superres, loop restoration and film grain included. A stream that needs inter
-prediction is refused with `av1.ErrUnsupported`; the pictures decoded before it
-are still returned.
+**Status: stage S6 of S0-S8 (inter frames decoded end to end).** The module
+decodes key, intra-only and inter frames to pixels, with show_existing_frame,
+reference updates, motion vector prediction, warped and OBMC prediction,
+compound modes, and every post-filter (deblocking, CDEF, superres, loop
+restoration, film grain). All 240 libaom `av1-1-b8` and `av1-1-b10` vectors
+match their per-frame md5 (`TestLibaomMD5`, empty pending list).
+
+**No oracle checks** the following features, which are literal ports of the
+specification covered by synthetic tests only: invalid local warp, BILINEAR
+interpolation in inter frames, superres, 12-bit, 4:2:2, 4:4:4, and IntraBC
+followed by inter frames.
 
 ```go
 import "github.com/go-avkit/av1"
@@ -143,8 +149,11 @@ Known limits of the oracle:
 
 `FuzzDecode` and `FuzzPipeline` check that no input panics; a bomb test asserts
 a typed `LimitError` under `GOMEMLIMIT` and `ulimit -v`. `Pipeline.Run` does not
-allocate once warm; `block.NewFrame` still allocates per frame. Inter
-prediction comes in later stages; the code is scalar, SIMD kernels follow.
+allocate once warm; `block.NewFrame` still allocates per frame (pooling is
+not done yet). `FuzzDecode` decodes a live key frame, then mutated inter
+temporal units. When one temporal unit shows several frames, the returned
+pictures alias pipeline buffers and overwrite each other. The code is scalar;
+SIMD kernels follow (issue 6).
 
 ## License
 
