@@ -71,6 +71,12 @@ func TestShowExistingRefusesAMismatchedSlot(t *testing.T) {
 	}
 	d, fh = shown(t)
 	fh.FilmGrain.ApplyGrain = true
+	d.states[0].BitDepth = 10
+	if err := d.showExisting(fh); !errors.Is(err, block.ErrBadReference) || len(d.pics) != 0 {
+		t.Fatalf("bit depth mismatch: %d pictures, %v", len(d.pics), err)
+	}
+	d, fh = shown(t)
+	fh.FilmGrain.ApplyGrain = true
 	d.states[0].Pix[1] = nil
 	if err := d.showExisting(fh); !errors.Is(err, block.ErrBadReference) || len(d.pics) != 0 {
 		t.Fatalf("format mismatch: %d pictures, %v", len(d.pics), err)

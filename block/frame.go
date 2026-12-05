@@ -19,6 +19,7 @@ type FrameState struct {
 	MiRows, MiCols  int
 	UpscaledWidth   int // RefUpscaledWidth
 	FrameHeight     int // RefFrameHeight
+	BitDepth        int // of the sequence the frame was decoded under
 	FrameType       header.FrameType
 	OrderHint       uint32
 	SavedOrderHints [header.TotalRefsPerFrame]uint32
@@ -118,7 +119,7 @@ func scaleInBounds(fh *header.FrameHeader, st *FrameState) bool {
 // HoldsPlanesFor reports whether the state keeps planes of seq's format sized
 // to the frame header's upscaled width and height.
 func (st *FrameState) HoldsPlanesFor(seq *header.SequenceHeader, fh *header.FrameHeader) bool {
-	return st != nil && st.UpscaledWidth == fh.UpscaledWidth && st.FrameHeight == fh.FrameHeight && st.holdsPlanes(seq)
+	return st != nil && st.BitDepth == seq.Color.BitDepth && st.UpscaledWidth == fh.UpscaledWidth && st.FrameHeight == fh.FrameHeight && st.holdsPlanes(seq)
 }
 
 // relDist is get_relative_dist (7.12.3).
@@ -332,6 +333,7 @@ func (f *Frame) StateInto(st *FrameState) *FrameState {
 	}
 	*st = FrameState{
 		MiRows: fh.MiRows, MiCols: fh.MiCols, UpscaledWidth: fh.UpscaledWidth, FrameHeight: fh.FrameHeight,
+		BitDepth:  f.seq.Color.BitDepth,
 		FrameType: fh.FrameType, OrderHint: fh.OrderHint,
 		SavedOrderHints: fh.OrderHints,
 		MfRefFrames:     grow(st.MfRefFrames, n),
