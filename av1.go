@@ -164,11 +164,7 @@ type pending struct {
 	done  map[int]bool
 }
 
-// Decode decodes one temporal unit in the low-overhead format of spec section
-// 5 (the payload of an IVF frame) and returns the pictures it shows. On an
-// error the pictures completed before it are returned too. The slice and the
-// pictures' planes are valid until the next call.
-func (d *Decoder) Decode(tu []byte) ([]Picture, error) {
+func (d *Decoder) decode(tu []byte) ([]Picture, error) {
 	if !d.started {
 		d.hd.Limits = d.Limits.Header
 		d.hd.OperatingPoint = d.OperatingPoint
@@ -183,12 +179,12 @@ func (d *Decoder) Decode(tu []byte) ([]Picture, error) {
 	d.trimKeep()
 	objs, err := obu.ParseSection5(tu, d.Limits.OBU)
 	if err != nil {
-		return d.shown(), fmt.Errorf("av1: %w", err)
+		return d.pics, fmt.Errorf("av1: %w", err)
 	}
 	for _, o := range objs {
 		if err := d.obu(o); err != nil {
 			d.cur = nil
-			return d.shown(), err
+			return d.pics, err
 		}
 	}
 	// Spec 7.18.1: with several spatial layers in the operating point, only
@@ -198,13 +194,20 @@ func (d *Decoder) Decode(tu []byte) ([]Picture, error) {
 		clear(d.pics[1:])
 		d.pics = d.pics[:1]
 	}
-	return d.shown(), nil
+	return d.pics, nil
 }
 
-// shown is the slice handed to the caller, with its capacity cut to its length:
-// an append by the caller then reallocates and cannot write into the decoder's
-// array past len, where the next Decode's clear(d.pics) would not reach it.
-func (d *Decoder) shown() []Picture { return d.pics[:len(d.pics):len(d.pics)] }
+// Decode decodes one temporal unit in the low-overhead format of spec section
+// 5 (the payload of an IVF frame) and returns the pictures it shows. On an
+// error the pictures completed before it are returned too. The slice and the
+// pictures' planes are valid until the next call. The capacity of the slice is
+// cut to its length: an append by the caller then reallocates and cannot write
+// into the decoder's array past len, where the next call's clear would not
+// reach it.
+func (d *Decoder) Decode(tu []byte) ([]Picture, error) {
+	pics, err := d.decode(tu)
+	return pics[:len(pics):len(pics)], err
+}
 
 // spatialLayers is the number of spatial layers of the operating point.
 func (d *Decoder) spatialLayers() int {
