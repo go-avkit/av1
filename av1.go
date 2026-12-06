@@ -175,7 +175,10 @@ func (d *Decoder) Decode(tu []byte) ([]Picture, error) {
 		d.started = true
 	}
 	// Elements past len would keep the previous unit's storage reachable.
-	clear(d.pics[:cap(d.pics)])
+	// Only [0:len) can be non-zero: pictures are appended at len, a fresh
+	// backing array is zero past len, and the layer truncation below clears what
+	// it drops. So clearing len elements is O(pictures shown), not O(cap).
+	clear(d.pics)
 	d.pics = d.pics[:0]
 	d.trimKeep()
 	objs, err := obu.ParseSection5(tu, d.Limits.OBU)

@@ -123,3 +123,27 @@ func TestDecodeClearsStalePictures(t *testing.T) {
 		}
 	}
 }
+
+// After every Decode the whole backing array past len(d.pics) is zero, so
+// clearing len elements at the start of the next call is enough.
+func TestDecodeLeavesNoStalePicturePastLen(t *testing.T) {
+	d := &Decoder{}
+	for i := 0; i < 3; i++ {
+		if _, err := d.Decode(keyFrame(t)); err != nil {
+			t.Fatal(err)
+		}
+		all := d.pics[:cap(d.pics)]
+		for k := len(d.pics); k < len(all); k++ {
+			if all[k].Planes[0].Pix != nil {
+				t.Fatalf("unit %d: picture %d past len holds storage", i, k)
+			}
+		}
+		if len(d.pics) == 0 || d.pics[0].Planes[0].Pix == nil {
+			t.Fatalf("unit %d: no picture", i)
+		}
+		// A larger previous unit, as a burst would leave: len covers it.
+		p := Picture{NumPlanes: 1}
+		p.Planes[0].Pix = make([]uint16, 16)
+		d.pics = append(d.pics[:0], p, p, p)
+	}
+}
