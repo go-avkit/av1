@@ -2,8 +2,9 @@
 
 Clean-room AV1 decoder in pure Go. No cgo, no assembly, no third-party runtime dependency.
 
-**Status: stage S8 of S0-S8 (profiles and Argon conformance streams).** The module
-decodes key, intra-only and inter frames to pixels, with show_existing_frame,
+**Status: stage S8 of S0-S8 (profiles and Argon conformance streams), released
+as v0.6.0.** The module decodes profiles 0, 1 and 2 (up to 12 bits; 4:2:0, 4:2:2,
+4:4:4 and monochrome). It decodes key, intra-only and inter frames to pixels, with show_existing_frame,
 reference updates, motion vector prediction, warped and OBMC prediction,
 compound modes, and every post-filter (deblocking, CDEF, superres, loop
 restoration, film grain). All 240 libaom `av1-1-b8` and `av1-1-b10` vectors
@@ -169,9 +170,21 @@ outputs one picture per spatial layer instead of only the highest layer
 (7.18.1), as the Argon streams' md5 does. Super-resolution denominators 9 to 16
 are accepted.
 
+The level 6.3 caps are on by default, and the memory bounds stay enforced under
+`RelaxedLimits`. The mi-unit arrays of a frame are sized from the rounded-up
+dimensions (`MiCols` is `2*((w+7)>>3)`), so `block` re-checks a frame against
+caps that include that rounding: at most 2^23 + 2^16 + 4 mi units.
+
+The pictures a temporal unit shows are copied out of the pipeline buffers
+(`detach`), because a temporal unit may show the same slot any number of times
+with a few bytes each (`show_existing_frame`). The copies are budgeted: a
+temporal unit may hold at most 32 x `MaxPicSize` samples (all planes), and a
+`*header.LimitError` is returned beyond that.
+
 With `RelaxedLimits` and `AllLayers`, all 2763 streams of the Argon coverage
-suite (base and extended profiles, v2.1) match their reference md5 (measured by
-a harness outside this module; the streams are not redistributed here).
+suite (base and extended profiles, v2.1) match their reference md5 at v0.6.0
+(1324 at v0.5.0). This is measured by a harness outside this module, on a local
+machine: the Argon streams are not redistributed here and CI does not run them.
 
 ## License
 
