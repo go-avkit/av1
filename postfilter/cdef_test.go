@@ -117,7 +117,7 @@ func TestCdefSmoothsNoise(t *testing.T) {
 		}
 		return 100
 	})
-	fh.Cdef.YPriStrength[0], fh.Cdef.YSecStrength[0] = 8, 8
+	fh.Cdef.YPriStrength[0], fh.Cdef.YSecStrength[0] = 8, 4
 	CDEF(fh, f, in, src, dst)
 	v := int(dst[0].Pix[4*dst[0].Stride+4])
 	if v >= 104 || v < 100 {

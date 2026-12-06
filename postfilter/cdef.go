@@ -4,6 +4,7 @@ import (
 	"math/bits"
 
 	"github.com/go-avkit/av1/header"
+	"github.com/go-videodsp/kernels/cdef"
 )
 
 var (
@@ -132,7 +133,6 @@ func constrain(diff, threshold, damping int) int {
 
 // cdefFilter is the CDEF filter process (7.15.3).
 func cdefFilter(f Format, in *Info, src, dst *[3]Plane, plane, r, c, priStr, secStr, damping, dir int) {
-	coeffShift := uint(f.BitDepth - 8)
 	subX, subY := 0, 0
 	if plane > 0 {
 		subX, subY = f.SubX, f.SubY
@@ -171,63 +171,21 @@ func cdefFilter(f Format, in *Info, src, dst *[3]Plane, plane, r, c, priStr, sec
 		}
 	}
 
-	// Offsets of the taps in the tile: priOff[k] for the primary direction,
-	// secOff[k][0] and [1] for the two secondary ones; each is used at +off
-	// and -off.
-	var priOff [2]int
-	var secOff [2][2]int
-	for k := 0; k < 2; k++ {
-		priOff[k] = int(CdefDirections[dir][k][0])*cdefTileStride + int(CdefDirections[dir][k][1])
-		for n, dirOff := range [2]int{-2, 2} {
-			dd := (dir + dirOff) & 7
-			secOff[k][n] = int(CdefDirections[dd][k][0])*cdefTileStride + int(CdefDirections[dd][k][1])
-		}
-	}
-	t := (priStr >> coeffShift) & 1
-	priW, secW := cdefPriTaps[t], cdefSecTaps[t]
-	// The damping adjustment depends on the strength only: hoisted out of the
-	// sample loop (it costs a log2 per tap otherwise).
-	priShift, secShift := constrainShift(priStr, damping), constrainShift(secStr, damping)
-
-	for i := 0; i < h; i++ {
-		out := d.Pix[(y0+i)*d.Stride+x0 : (y0+i)*d.Stride+x0+w]
-		for j := range out {
-			idx := (i+cdefMargin)*cdefTileStride + j + cdefMargin
-			x := int(tile[idx])
-			sum := 0
-			mx, mn := x, x
-			for k := 0; k < 2; k++ {
-				for _, off := range [2]int{priOff[k], -priOff[k]} {
-					if p := int(tile[idx+off]); p != cdefNA {
-						sum += priW[k] * constrainWith(p-x, priStr, priShift)
-						mx, mn = max(p, mx), min(p, mn)
-					}
-				}
-				for n := 0; n < 2; n++ {
-					for _, off := range [2]int{secOff[k][n], -secOff[k][n]} {
-						if sv := int(tile[idx+off]); sv != cdefNA {
-							sum += secW[k] * constrainWith(sv-x, secStr, secShift)
-							mx, mn = max(sv, mx), min(sv, mn)
-						}
-					}
-				}
-			}
-			neg := 0
-			if sum < 0 {
-				neg = 1
-			}
-			out[j] = uint16(clip3(mn, mx, x+((8+sum-neg)>>4)))
-		}
-	}
+	// The filter itself (7.15.3, from the tile) is the kernel of
+	// github.com/go-videodsp/kernels/cdef: NEON or AVX2 where the CPU has
+	// them, the portable form elsewhere, the same output in every case.
+	cdef.Filter(d.Pix, y0*d.Stride+x0, d.Stride, tile[:], w, h, &cdef.Params{
+		PriStrength: priStr, SecStrength: secStr, Damping: damping, Dir: dir, BitDepth: f.BitDepth,
+	})
 }
 
 // cdefMargin is the largest offset of a tap from the sample, cdefTileStride
 // the row length of the tile (an 8 sample block plus a margin on both sides)
 // and cdefNA marks an unavailable sample: no sample of 12 bits reaches it.
 const (
-	cdefMargin     = 2
-	cdefTileStride = 8 + 2*cdefMargin
-	cdefNA         = 0xFFFF
+	cdefMargin     = cdef.Margin
+	cdefTileStride = cdef.TileStride
+	cdefNA         = cdef.NA
 )
 
 // constrainShift is the damping adjustment of 7.15.3, which depends on the
