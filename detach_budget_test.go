@@ -1,0 +1,125 @@
+package av1
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/go-avkit/av1/header"
+)
+
+// A temporal unit made of show_existing_frame OBUs of one slot must not make
+// the decoder keep an unbounded number of picture copies.
+func TestDetachBudgetRefusesManyShowExisting(t *testing.T) {
+	d, fh := shown(t)
+	d.Limits.Header.MaxPicSize = 66 * 66
+	var err error
+	n := 0
+	for ; n < 10000 && err == nil; n++ {
+		err = d.showExisting(fh)
+	}
+	if err == nil {
+		t.Fatal("10000 shown pictures of one temporal unit accepted")
+	}
+	var le *header.LimitError
+	if !errors.Is(err, header.ErrLimit) || !errors.As(err, &le) {
+		t.Fatalf("not a limit error: %v", err)
+	}
+	// 3 planes of at most 66*66 samples per picture, 32 pictures of budget.
+	if n > detachBudgetPictures+1 {
+		t.Fatalf("%d pictures shown before the refusal", n)
+	}
+	total := 0
+	for i := range d.keep {
+		for k := range d.keep[i] {
+			total += cap(d.keep[i][k])
+		}
+	}
+	if uint64(total) > detachBudgetPictures*d.Limits.Header.MaxPicSize*2 {
+		t.Fatalf("%d samples retained", total)
+	}
+}
+
+// The frame end detaches too: pictures already shown in the unit beyond the
+// budget refuse the next frame.
+func TestDetachBudgetRefusesAtFrameEnd(t *testing.T) {
+	d := &Decoder{}
+	if _, err := d.Decode(keyFrame(t)); err != nil {
+		t.Fatal(err)
+	}
+	d.Limits.Header.MaxPicSize = 100
+	d.hook = func(point string, _ *header.FrameHeader) {
+		if point != "finish" {
+			return
+		}
+		var p Picture
+		p.NumPlanes = 1
+		p.Planes[0].Pix = make([]uint16, detachBudgetPictures*100+1)
+		d.pics = append(d.pics, p)
+	}
+	_, err := d.Decode(keyFrame(t))
+	if !errors.Is(err, header.ErrLimit) {
+		t.Fatalf("frame end did not refuse: %v", err)
+	}
+}
+
+// The detached storage is indexed by the position of a picture in its unit; it
+// must not grow with the number of units when large pictures sit at a
+// different position each time.
+func TestKeepDoesNotGrowAcrossUnits(t *testing.T) {
+	d := &Decoder{}
+	const maxPic = 10000
+	d.Limits.Header.MaxPicSize = maxPic
+	budget := uint64(detachBudgetPictures * maxPic)
+	pic := func(n, stride int) Picture {
+		var p Picture
+		p.NumPlanes = 1
+		p.Planes[0].Pix = make([]uint16, n)
+		p.Planes[0].Stride = stride
+		p.Planes[0].H = n / stride
+		return p
+	}
+	var worst uint64
+	for tu := 0; tu < 50; tu++ {
+		d.pics = d.pics[:0]
+		d.trimKeep() // as Decode does
+		for i := 0; i < tu*30+20; i++ {
+			p := pic(64, 8)
+			if i >= tu*30 {
+				p = pic(maxPic, 100)
+			}
+			if err := d.detach(); err != nil {
+				t.Fatalf("refused: %v", err)
+			}
+			d.pics = append(d.pics, p)
+		}
+		var total uint64
+		for i := range d.keep {
+			for k := range d.keep[i] {
+				total += uint64(cap(d.keep[i][k]))
+			}
+		}
+		worst = max(worst, total)
+	}
+	if worst > 3*budget {
+		t.Fatalf("kept %d samples, budget %d", worst, budget)
+	}
+}
+
+// Decode must not leave the previous unit's pictures reachable past len(d.pics).
+func TestDecodeClearsStalePictures(t *testing.T) {
+	d := &Decoder{}
+	for i := 0; i < 5; i++ {
+		var p Picture
+		p.NumPlanes = 1
+		p.Planes[0].Pix = make([]uint16, 16)
+		d.pics = append(d.pics, p)
+	}
+	if _, err := d.Decode(keyFrame(t)); err != nil {
+		t.Fatal(err)
+	}
+	for i := len(d.pics); i < cap(d.pics); i++ {
+		if d.pics[:cap(d.pics)][i].Planes[0].Pix != nil {
+			t.Fatalf("stale picture %d still holds storage", i)
+		}
+	}
+}

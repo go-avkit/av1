@@ -2,15 +2,16 @@
 
 Clean-room AV1 decoder in pure Go. No cgo, no assembly, no third-party runtime dependency.
 
-**Status: stage S6 of S0-S8 (inter frames decoded end to end).** The module
+**Status: stage S8 of S0-S8 (profiles and Argon conformance streams).** The module
 decodes key, intra-only and inter frames to pixels, with show_existing_frame,
 reference updates, motion vector prediction, warped and OBMC prediction,
 compound modes, and every post-filter (deblocking, CDEF, superres, loop
 restoration, film grain). All 240 libaom `av1-1-b8` and `av1-1-b10` vectors
 match their per-frame md5 (`TestLibaomMD5`, empty pending list).
 
-**No oracle checks** the following features, which are literal ports of the
-specification covered by synthetic tests only: invalid local warp, BILINEAR
+The libaom vectors do not check the following features, which are literal
+ports of the specification covered by synthetic tests and, where a stream
+exercises them, by the Argon streams: invalid local warp, BILINEAR
 interpolation in inter frames, superres, 12-bit, 4:2:2, 4:4:4, and IntraBC
 followed by inter frames.
 
@@ -140,20 +141,37 @@ outputs only.
 
 Known limits of the oracle:
 
-- **Superres has no oracle**: no available vector uses it. It is a literal
-  port of 7.16, checked by synthetic tests and fuzzed (`FuzzPipeline`).
+- Superres has no libaom vector. It is a literal port of 7.16, checked by
+  synthetic tests, fuzzed (`FuzzPipeline`), and by the Argon conformance streams
+  that use it (see below).
 - Monochrome and 4:4:4 post-filters are covered by synthetic tests and the
   monochrome vectors' key frames; 4:4:4 has no vector.
 - The two lower-layer key frames of the SVC vectors are not in libaom's md5
   lists.
 
 `FuzzDecode` and `FuzzPipeline` check that no input panics; a bomb test asserts
-a typed `LimitError` under `GOMEMLIMIT` and `ulimit -v`. `Pipeline.Run` does not
-allocate once warm; `block.NewFrame` still allocates per frame (pooling is
-not done yet). `FuzzDecode` decodes a live key frame, then mutated inter
-temporal units. When one temporal unit shows several frames, the returned
-pictures alias pipeline buffers and overwrite each other. The code is scalar;
-SIMD kernels follow (issue 6).
+a typed `LimitError` under `GOMEMLIMIT` and `ulimit -v`. `testing.AllocsPerRun`
+tests assert that `Pipeline.Run`, `recon.Inverse2D`, film grain synthesis and
+loop restoration do not allocate once warm; `block.NewFrame` still allocates per
+frame (pooling is not done yet). `FuzzDecode` decodes a live key frame, then
+mutated inter temporal units. When one temporal unit shows several frames, the
+pictures are copied out of the pipeline buffers, so they stay valid until the
+next call to `Decode`. The code is scalar; SIMD kernels follow (issue 6).
+
+## Limits, layers and conformance streams
+
+`Decoder.Limits` bounds what a stream may make the decoder allocate. The zero
+value is the level 6.3 maxima. `av1.RelaxedLimits()` raises them to what the
+format can express (frames up to 65536 per side, 64 x 64 tiles) while the
+picture area stays bounded at 2^27 samples; superres is bounded as a resource
+too: the upscaled width is checked against the same limits. `Decoder.AllLayers`
+outputs one picture per spatial layer instead of only the highest layer
+(7.18.1), as the Argon streams' md5 does. Super-resolution denominators 9 to 16
+are accepted.
+
+With `RelaxedLimits` and `AllLayers`, all 2763 streams of the Argon coverage
+suite (base and extended profiles, v2.1) match their reference md5 (measured by
+a harness outside this module; the streams are not redistributed here).
 
 ## License
 

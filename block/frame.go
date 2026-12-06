@@ -94,8 +94,11 @@ var ErrNoReference = errors.New("block: reference slot is empty")
 var ErrBadReference = errors.New("block: reference frame does not match the sequence")
 
 // holdsPlanes reports whether the state keeps every plane of seq's format, so
-// that prediction may read up to its last row and column.
+// that prediction may read up to its last row and column, at seq's bit depth.
 func (st *FrameState) holdsPlanes(seq *header.SequenceHeader) bool {
+	if st.BitDepth != seq.Color.BitDepth {
+		return false
+	}
 	for p := 0; p < seq.Color.NumPlanes && p < 3; p++ {
 		sx, sy := 0, 0
 		if p > 0 {
@@ -135,8 +138,7 @@ func relDist(seq *header.SequenceHeader, a, b uint32) int {
 // NewFrame prepares the decoding of one frame. slots holds the reference slots
 // (nil for an empty slot); it is read only for inter frames.
 func NewFrame(seq *header.SequenceHeader, fh *header.FrameHeader, slots [header.NumRefFrames]*FrameState) (*Frame, error) {
-	if fh.MiRows <= 0 || fh.MiCols <= 0 || int64(fh.MiRows)*int64(fh.MiCols) > maxMiUnits ||
-		fh.MiRows > maxMiDim || fh.MiCols > maxMiDim {
+	if !miWithinCaps(fh.MiRows, fh.MiCols) {
 		return nil, fmt.Errorf("block: frame of %dx%d mi units exceeds the caps", fh.MiCols, fh.MiRows)
 	}
 	f := &Frame{seq: seq, fh: fh}

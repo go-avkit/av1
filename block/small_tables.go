@@ -64,12 +64,24 @@ const (
 	superresNum      = 8
 )
 
-// Caps (design section 5, level 6.3): MaxPicSize 35651584 samples, so at most
-// 35651584/16 mi units, and no side above 16384 samples.
+// Caps re-checked by block for headers built by hand: the most av1.RelaxedLimits
+// lets a frame be (2^27 samples, so 2^27/16 mi units, and no side above 65536
+// samples). header.Limits decides what a decoder accepts; the default is the
+// level 6.3 maxima (35651584 samples, sides up to 16384 by 8704), checked by
+// header before block sees the frame.
 const (
-	maxMiUnits = 35651584 / 16
-	maxMiDim   = 16384 / 4
+	// MiCols is 2*((w+7)>>3), at most w/4+2, so the mi area is at most
+	// 2^27/16 + (w+h)/2 + 4 <= 2^23 + 2^16 + 4 for w*h <= 2^27 and w,h <= 2^16.
+	maxMiUnits = 1<<23 + 1<<16 + 4
+	maxMiDim   = 65536/4 + 2
 )
+
+// miWithinCaps reports whether a frame of rows x cols mi units is allowed.
+// int64: 32-bit safe.
+func miWithinCaps(rows, cols int) bool {
+	return rows > 0 && cols > 0 && int64(rows)*int64(cols) <= maxMiUnits &&
+		rows <= maxMiDim && cols <= maxMiDim
+}
 
 // Transform classes (get_tx_class).
 const (

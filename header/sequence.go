@@ -49,6 +49,15 @@ type Limits struct {
 // DefaultLimits is level 6.3.
 var DefaultLimits = Limits{MaxPicSize: 35651584, MaxHSize: 16384, MaxVSize: 8704, MaxTiles: 128, MaxTileCols: 16}
 
+// RelaxedLimits lifts the level 6.3 caps up to the limits of the format itself:
+// frame_width_minus_1 and frame_height_minus_1 have 16 bits (spec 5.5.1), and a
+// frame has at most MAX_TILE_COLS x MAX_TILE_ROWS tiles (spec 3). It is meant
+// for conformance streams, which deliberately exceed the levels. The picture
+// area stays bounded, at 2^27 samples (about 11585 x 11585), because the
+// decoder allocates a frame, its reference slots and the post-filter planes in
+// proportion to it.
+var RelaxedLimits = Limits{MaxPicSize: 1 << 27, MaxHSize: 1 << 16, MaxVSize: 1 << 16, MaxTiles: MaxTileColsSpec * MaxTileRows, MaxTileCols: MaxTileColsSpec}
+
 func (l Limits) norm() Limits {
 	d := DefaultLimits
 	if l.MaxPicSize == 0 {

@@ -193,3 +193,102 @@ func TestCorruptTileIsRefused(t *testing.T) {
 		t.Fatalf("%d pictures, %v", len(pics), err)
 	}
 }
+
+func TestDetachCopiesPicturesOutOfSharedStorage(t *testing.T) {
+	shared := []uint16{1, 2, 3, 4, 5, 6, 7, 8}
+	var d Decoder
+	d.pics = []Picture{{NumPlanes: 1, Planes: [3]postfilter.Plane{{Pix: shared, Stride: 4, W: 3, H: 2}}}}
+	d.detach()
+	shared[0] = 99
+	if got := d.pics[0].Planes[0].Pix[0]; got != 1 {
+		t.Fatalf("picture still aliases the pipeline: sample %d", got)
+	}
+	// A second call must keep the detached copy, not copy it again.
+	before := &d.pics[0].Planes[0].Pix[0]
+	d.detach()
+	if &d.pics[0].Planes[0].Pix[0] != before {
+		t.Fatal("a detached picture was copied again")
+	}
+	// A second picture gets storage of its own.
+	d.pics = append(d.pics, Picture{NumPlanes: 1, Planes: [3]postfilter.Plane{{Pix: shared, Stride: 4, W: 3, H: 2}}})
+	d.detach()
+	shared[1] = 77
+	if d.pics[1].Planes[0].Pix[1] != 2 || d.pics[0].Planes[0].Pix[1] != 2 {
+		t.Fatal("pictures share storage")
+	}
+}
+
+func TestAllLayersKeepsEveryShownFrame(t *testing.T) {
+	// The key frame twice in one temporal unit stands for two spatial layers.
+	tu := keyFrame(t)
+	two := append(append([]byte{}, tu...), tu...)
+	for _, all := range []bool{false, true} {
+		d, _ := shown(t)
+		d.AllLayers = all
+		// Each sequence header of the unit resets the operating points.
+		d.observe = func(string, *[3]postfilter.Plane) {
+			d.hd.Sequence().OperatingPoints = []header.OperatingPoint{{Idc: 0x303}}
+		}
+		pics, err := d.Decode(two)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := 1
+		if all {
+			want = 2
+		}
+		if len(pics) != want {
+			t.Fatalf("AllLayers=%v: %d pictures, want %d", all, len(pics), want)
+		}
+	}
+}
+
+func TestRelaxedLimitsOption(t *testing.T) {
+	if RelaxedLimits().Header != header.RelaxedLimits || (Limits{}).Header == header.RelaxedLimits {
+		t.Fatal("RelaxedLimits does not carry the relaxed header limits")
+	}
+}
+
+// TestGuardsReturnErrorsNotPanics hits the four guards of the output path with
+// hostile state: each must answer with an error or a value, never a panic.
+func TestGuardsReturnErrorsNotPanics(t *testing.T) {
+	try := func(name string, f func()) {
+		t.Helper()
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("%s: panic %v", name, r)
+			}
+		}()
+		f()
+	}
+	try("operating point out of range", func() {
+		d, _ := shown(t)
+		d.hd.Sequence().OperatingPoints = []header.OperatingPoint{{Idc: 0x303}}
+		for _, op := range []int{-1, 1, 1 << 30, -1 << 30} {
+			d.OperatingPoint = op
+			if n := d.spatialLayers(); n != 1 {
+				t.Errorf("operating point %d: %d layers", op, n)
+			}
+		}
+	})
+	try("empty slot", func() {
+		d, fh := shown(t)
+		d.states[fh.FrameToShowMapIdx] = nil
+		if err := d.showExisting(fh); !errors.Is(err, block.ErrNoReference) {
+			t.Errorf("%v", err)
+		}
+	})
+	try("film grain refused", func() {
+		d, fh := shown(t)
+		fh.FilmGrain.ApplyGrain, fh.FilmGrain.NumYPoints = true, 15
+		if err := d.showExisting(fh); err == nil || len(d.pics) != 0 {
+			t.Errorf("%d pictures, %v", len(d.pics), err)
+		}
+	})
+	try("empty free list", func() {
+		var d Decoder
+		if d.takeFree() != nil || len(d.free) != 0 {
+			t.Error("a state out of nothing")
+		}
+	})
+}

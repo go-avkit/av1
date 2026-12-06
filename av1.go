@@ -29,6 +29,15 @@ type Limits struct {
 	OBU    obu.Limits
 }
 
+// RelaxedLimits returns limits for conformance streams, which deliberately
+// exceed the level 6.3 maxima: frame sizes and tile counts up to what the
+// format can express (65536 x 65536 before the area bound, 64 x 64 tiles).
+// The picture area stays bounded at 2^27 samples, so a hostile stream still
+// cannot make the decoder allocate without limit; the OBU limits are the
+// defaults. Use it as Decoder.Limits = av1.RelaxedLimits(), or set the fields of
+// Limits.Header individually for a different policy.
+func RelaxedLimits() Limits { return Limits{Header: header.RelaxedLimits} }
+
 // ErrUnsupported is returned for streams the decoder cannot decode yet: inter
 // frames and show_existing_frame.
 var ErrUnsupported = block.ErrUnsupported
@@ -55,8 +64,15 @@ type Decoder struct {
 	// OperatingPoint selects the operating point (default 0): OBUs outside it
 	// are dropped (spec 5.3.1).
 	OperatingPoint int
+	// AllLayers outputs every shown frame of a temporal unit, one picture per
+	// spatial layer, instead of only the highest layer of the operating point
+	// (7.18.1). The Argon conformance streams are hashed this way.
+	AllLayers bool
 
 	hook func(point string, fh *header.FrameHeader) // test seam, see at
+	// observe, when set, is shown the planes of a frame before the post-filter
+	// ("pre_filter") and after each of its stages (stageNames); test seam.
+	observe func(stage string, planes *[3]postfilter.Plane)
 
 	hd      header.Decoder
 	started bool
@@ -66,6 +82,76 @@ type Decoder struct {
 	free    []*block.FrameState
 	cur     *pending
 	pics    []Picture
+	keep    [][3][]uint16 // storage of the pictures detached from the pipeline
+}
+
+// detach copies the planes of the pictures already output in this temporal
+// unit out of the pipeline's and the reference slots' storage, which the next
+// frame of the unit overwrites.
+//
+// The copies are bounded: a temporal unit may show a slot any number of times
+// (a show_existing_frame OBU is a few bytes), so the samples held are limited to
+// detachBudgetPictures times Limits.Header.MaxPicSize and a *header.LimitError
+// is returned beyond that.
+func (d *Decoder) detach() error {
+	maxPic := d.Limits.Header.MaxPicSize
+	if maxPic == 0 {
+		maxPic = header.DefaultLimits.MaxPicSize
+	}
+	var held uint64
+	for i := range d.pics {
+		for k := 0; k < d.pics[i].NumPlanes; k++ {
+			held += uint64(len(d.pics[i].Planes[k].Pix))
+		}
+	}
+	if budget := detachBudgetPictures * maxPic; held > budget {
+		return &header.LimitError{What: "samples held by the pictures of a temporal unit", Value: held, Max: budget}
+	}
+	for len(d.keep) < len(d.pics) {
+		d.keep = append(d.keep, [3][]uint16{})
+	}
+	for i := range d.pics {
+		p := &d.pics[i]
+		for k := 0; k < p.NumPlanes; k++ {
+			q := &p.Planes[k]
+			n := q.Stride * q.H
+			if n > len(q.Pix) {
+				n = len(q.Pix)
+			}
+			// A picture detached already points into keep.
+			if len(d.keep[i][k]) >= n && n > 0 && &d.keep[i][k][0] == &q.Pix[0] {
+				continue
+			}
+			buf := append(d.keep[i][k][:0], q.Pix[:n]...)
+			d.keep[i][k] = buf
+			q.Pix = buf
+		}
+	}
+	return nil
+}
+
+// detachBudgetPictures times MaxPicSize is how many samples (all planes) the
+// pictures of one temporal unit may hold once detached.
+const detachBudgetPictures = 32
+
+// trimKeep drops the detached storage when it holds more than the budget. The
+// pictures of the previous temporal unit are invalid from this call on, so the
+// storage kept across units, indexed by the position of a picture in its unit,
+// stays within one budget instead of growing with every unit.
+func (d *Decoder) trimKeep() {
+	maxPic := d.Limits.Header.MaxPicSize
+	if maxPic == 0 {
+		maxPic = header.DefaultLimits.MaxPicSize
+	}
+	var held uint64
+	for i := range d.keep {
+		for k := range d.keep[i] {
+			held += uint64(cap(d.keep[i][k]))
+		}
+	}
+	if held > detachBudgetPictures*maxPic {
+		d.keep = nil
+	}
 }
 
 // pending is a frame whose tiles are still arriving.
@@ -88,7 +174,10 @@ func (d *Decoder) Decode(tu []byte) ([]Picture, error) {
 		d.hd.OperatingPoint = d.OperatingPoint
 		d.started = true
 	}
+	// Elements past len would keep the previous unit's storage reachable.
+	clear(d.pics[:cap(d.pics)])
 	d.pics = d.pics[:0]
+	d.trimKeep()
 	objs, err := obu.ParseSection5(tu, d.Limits.OBU)
 	if err != nil {
 		return d.pics, fmt.Errorf("av1: %w", err)
@@ -101,8 +190,9 @@ func (d *Decoder) Decode(tu []byte) ([]Picture, error) {
 	}
 	// Spec 7.18.1: with several spatial layers in the operating point, only
 	// the highest layer of the temporal unit (its last shown frame) is output.
-	if n := len(d.pics); n > 1 && d.spatialLayers() > 1 {
+	if n := len(d.pics); n > 1 && !d.AllLayers && d.spatialLayers() > 1 {
 		d.pics[0] = d.pics[n-1]
+		clear(d.pics[1:])
 		d.pics = d.pics[:1]
 	}
 	return d.pics, nil
@@ -165,6 +255,9 @@ func (d *Decoder) obu(o obu.OBU) error {
 // showExisting outputs the frame held by slot FrameToShowMapIdx (7.21). A shown
 // key frame also reloads every slot from it.
 func (d *Decoder) showExisting(fh *header.FrameHeader) error {
+	if err := d.detach(); err != nil {
+		return err
+	}
 	idx := fh.FrameToShowMapIdx
 	st := d.states[idx]
 	if st == nil {
@@ -201,6 +294,8 @@ func (d *Decoder) showExisting(fh *header.FrameHeader) error {
 	}
 	return nil
 }
+
+var stageNames = [...]string{postfilter.StageDeblock: "deblock", postfilter.StageCDEF: "cdef", postfilter.StageSuperres: "superres", postfilter.StageRestored: "loop_restoration"}
 
 // takeFree returns a frame state no reference slot holds, or nil.
 func (d *Decoder) takeFree() *block.FrameState {
@@ -261,7 +356,15 @@ func (d *Decoder) finish(c *pending) error {
 		curr[p] = postfilter.Plane{Pix: pix, Stride: stride, W: w, H: h}
 	}
 	d.at("finish", c.fh)
-	res, err := d.pf.Run(c.seq, c.fh, c.frame.Info(), &curr, nil)
+	if err := d.detach(); err != nil {
+		return err
+	}
+	var obs postfilter.Observer
+	if d.observe != nil {
+		d.observe("pre_filter", &curr)
+		obs = func(s postfilter.Stage, pl *[3]postfilter.Plane) { d.observe(stageNames[s], pl) }
+	}
+	res, err := d.pf.Run(c.seq, c.fh, c.frame.Info(), &curr, obs)
 	if err != nil {
 		return fmt.Errorf("av1: post-filter: %w", err)
 	}

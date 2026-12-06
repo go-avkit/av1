@@ -99,6 +99,20 @@ func TestNewFrameCaps(t *testing.T) {
 	}
 }
 
+// The mi dimensions of every frame RelaxedLimits lets through (2^27 samples,
+// sides up to 65536, mi units rounded up to a multiple of 2) stay inside the caps.
+func TestMiCapsCoverRelaxedFrames(t *testing.T) {
+	mi := func(v int) int { return 2 * ((v + 7) >> 3) }
+	for _, d := range [][2]int{{2049, 65504}, {65504, 2049}, {11585, 11585}, {65536, 2048}, {8, 8}} {
+		if !miWithinCaps(mi(d[1]), mi(d[0])) {
+			t.Errorf("%dx%d refused", d[0], d[1])
+		}
+	}
+	if miWithinCaps(mi(65536)+4, 4) || miWithinCaps(1<<12, 1<<12) {
+		t.Error("oversized accepted")
+	}
+}
+
 func TestNewFrameReferences(t *testing.T) {
 	var slots [header.NumRefFrames]*FrameState
 	fh := baseHeader()

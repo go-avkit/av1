@@ -15,8 +15,8 @@ import (
 
 // Errors returned by the symbol decoder.
 var (
-	// ErrTileTooShort: the tile has fewer than 2 bytes, so SymbolMaxBits
-	// starts below -14, which the specification forbids (8.2.4).
+	// ErrTileTooShort: the tile is empty, so SymbolMaxBits starts
+	// at -15, below the -14 the specification allows (8.2.4).
 	ErrTileTooShort = errors.New("entropy: tile data too short for the symbol decoder")
 	// ErrOverread: more than 14 padding bits were consumed (SymbolMaxBits < -14).
 	ErrOverread = errors.New("entropy: symbol decoder read past the end of the tile")
@@ -49,7 +49,9 @@ type Decoder struct {
 func (d *Decoder) Init(tile []byte, disableCDFUpdate bool) error {
 	*d = Decoder{buf: tile, noAdapt: disableCDFUpdate, rng: 1 << 15, cnt: -15}
 	d.maxBits = 8*len(tile) - 15
-	if len(tile) < 2 {
+	// 8.2.2 reads Min(sz*8, 15) bits, so one byte is a legal tile (the
+	// padding supplies the rest); only an empty one starts below -14.
+	if len(tile) < 1 {
 		return ErrTileTooShort
 	}
 	d.refill()

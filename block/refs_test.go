@@ -67,6 +67,17 @@ func TestHoldsPlanes(t *testing.T) {
 	if st.holdsPlanes(seq) {
 		t.Error("zero height accepted")
 	}
+	// A reference of another bit depth holds nothing usable.
+	st = fitState(9, 7)
+	st.BitDepth = 10
+	if st.holdsPlanes(seq) {
+		t.Error("a 10-bit reference accepted by a sequence of another bit depth")
+	}
+	seq10 := refSeq()
+	seq10.Color.BitDepth = 10
+	if st.holdsPlanes(seq10) != true {
+		t.Error("a matching bit depth refused")
+	}
 	// A monochrome sequence checks the luma plane only.
 	mono := refSeq()
 	mono.Color.NumPlanes = 1
