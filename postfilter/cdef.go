@@ -1,6 +1,10 @@
 package postfilter
 
-import "github.com/go-avkit/av1/header"
+import (
+	"math/bits"
+
+	"github.com/go-avkit/av1/header"
+)
 
 var (
 	cdefDivTable = [9]int{0, 840, 420, 280, 210, 168, 140, 120, 105}
@@ -123,14 +127,7 @@ func cdefDirection(f Format, in *Info, p *Plane, r, c int) (yDir, variance int) 
 
 // constrain is the constrain function of 7.15.3.
 func constrain(diff, threshold, damping int) int {
-	// The spec returns 0 first when threshold is 0. That case needs no
-	// branch: the Clip3 upper argument is then <= 0 and its lower bound is 0.
-	dampingAdj := max(0, damping-floorLog2(threshold))
-	v := clip3(0, abs(diff), threshold-(abs(diff)>>uint(dampingAdj)))
-	if diff < 0 {
-		return -v
-	}
-	return v
+	return constrainWith(diff, threshold, constrainShift(threshold, damping))
 }
 
 // cdefFilter is the CDEF filter process (7.15.3).
@@ -143,32 +140,73 @@ func cdefFilter(f Format, in *Info, src, dst *[3]Plane, plane, r, c, priStr, sec
 	x0, y0 := (c*4)>>uint(subX), (r*4)>>uint(subY)
 	w, h := 8>>uint(subX), 8>>uint(subY)
 	s, d := &src[plane], &dst[plane]
+
 	// cdef_get_at: a sample is available when the mode info block holding it
-	// lies inside the frame (is_inside_filter_region).
-	get := func(i, j, dir, k, sign int) (int, bool) {
-		y := y0 + i + sign*int(CdefDirections[dir][k][0])
-		x := x0 + j + sign*int(CdefDirections[dir][k][1])
-		cr, cc := (y<<uint(subY))>>2, (x<<uint(subX))>>2
-		if cc >= 0 && cc < in.MiCols && cr >= 0 && cr < in.MiRows {
-			return int(s.Pix[y*s.Stride+x]), true
+	// lies inside the frame (is_inside_filter_region), which is the same as
+	// the sample lying inside the decoded area of the plane. The block and its
+	// 2 sample margin (the largest offset of CdefDirections) are copied once
+	// into a tile where an unavailable sample holds cdefNA, so the taps need
+	// no coordinate arithmetic.
+	pw, ph := (in.MiCols*4)>>uint(subX), (in.MiRows*4)>>uint(subY)
+	var tile [cdefTileStride * cdefTileStride]uint16
+	for ty := 0; ty < h+2*cdefMargin; ty++ {
+		y := y0 + ty - cdefMargin
+		row := tile[ty*cdefTileStride : ty*cdefTileStride+w+2*cdefMargin]
+		if y < 0 || y >= ph {
+			for tx := range row {
+				row[tx] = cdefNA
+			}
+			continue
 		}
-		return 0, false
+		// samples of the row inside [0, pw): tx from lo to hi
+		lo, hi := max(0, cdefMargin-x0), min(w+2*cdefMargin, pw-x0+cdefMargin)
+		for tx := 0; tx < lo; tx++ {
+			row[tx] = cdefNA
+		}
+		if hi > lo {
+			copy(row[lo:hi], s.Pix[y*s.Stride+x0+lo-cdefMargin:])
+		}
+		for tx := max(hi, lo); tx < len(row); tx++ {
+			row[tx] = cdefNA
+		}
+	}
+
+	// Offsets of the taps in the tile: priOff[k] for the primary direction,
+	// secOff[k][0] and [1] for the two secondary ones; each is used at +off
+	// and -off.
+	var priOff [2]int
+	var secOff [2][2]int
+	for k := 0; k < 2; k++ {
+		priOff[k] = int(CdefDirections[dir][k][0])*cdefTileStride + int(CdefDirections[dir][k][1])
+		for n, dirOff := range [2]int{-2, 2} {
+			dd := (dir + dirOff) & 7
+			secOff[k][n] = int(CdefDirections[dd][k][0])*cdefTileStride + int(CdefDirections[dd][k][1])
+		}
 	}
 	t := (priStr >> coeffShift) & 1
+	priW, secW := cdefPriTaps[t], cdefSecTaps[t]
+	// The damping adjustment depends on the strength only: hoisted out of the
+	// sample loop (it costs a log2 per tap otherwise).
+	priShift, secShift := constrainShift(priStr, damping), constrainShift(secStr, damping)
+
 	for i := 0; i < h; i++ {
-		for j := 0; j < w; j++ {
+		out := d.Pix[(y0+i)*d.Stride+x0 : (y0+i)*d.Stride+x0+w]
+		for j := range out {
+			idx := (i+cdefMargin)*cdefTileStride + j + cdefMargin
+			x := int(tile[idx])
 			sum := 0
-			x := int(s.Pix[(y0+i)*s.Stride+x0+j])
 			mx, mn := x, x
 			for k := 0; k < 2; k++ {
-				for sign := -1; sign <= 1; sign += 2 {
-					if p, ok := get(i, j, dir, k, sign); ok {
-						sum += cdefPriTaps[t][k] * constrain(p-x, priStr, damping)
+				for _, off := range [2]int{priOff[k], -priOff[k]} {
+					if p := int(tile[idx+off]); p != cdefNA {
+						sum += priW[k] * constrainWith(p-x, priStr, priShift)
 						mx, mn = max(p, mx), min(p, mn)
 					}
-					for dirOff := -2; dirOff <= 2; dirOff += 4 {
-						if sv, ok := get(i, j, (dir+dirOff)&7, k, sign); ok {
-							sum += cdefSecTaps[t][k] * constrain(sv-x, secStr, damping)
+				}
+				for n := 0; n < 2; n++ {
+					for _, off := range [2]int{secOff[k][n], -secOff[k][n]} {
+						if sv := int(tile[idx+off]); sv != cdefNA {
+							sum += secW[k] * constrainWith(sv-x, secStr, secShift)
 							mx, mn = max(sv, mx), min(sv, mn)
 						}
 					}
@@ -178,7 +216,36 @@ func cdefFilter(f Format, in *Info, src, dst *[3]Plane, plane, r, c, priStr, sec
 			if sum < 0 {
 				neg = 1
 			}
-			d.Pix[(y0+i)*d.Stride+x0+j] = uint16(clip3(mn, mx, x+((8+sum-neg)>>4)))
+			out[j] = uint16(clip3(mn, mx, x+((8+sum-neg)>>4)))
 		}
 	}
+}
+
+// cdefMargin is the largest offset of a tap from the sample, cdefTileStride
+// the row length of the tile (an 8 sample block plus a margin on both sides)
+// and cdefNA marks an unavailable sample: no sample of 12 bits reaches it.
+const (
+	cdefMargin     = 2
+	cdefTileStride = 8 + 2*cdefMargin
+	cdefNA         = 0xFFFF
+)
+
+// constrainShift is the damping adjustment of 7.15.3, which depends on the
+// strength and the damping only.
+func constrainShift(threshold, damping int) int {
+	if threshold == 0 {
+		return damping
+	}
+	return max(0, damping-(bits.Len(uint(threshold))-1))
+}
+
+// constrainWith is constrain with the adjustment already computed. A zero
+// threshold needs no branch: the upper clip bound is then <= 0.
+func constrainWith(diff, threshold, shift int) int {
+	a := abs(diff)
+	v := min(a, max(0, threshold-(a>>uint(shift))))
+	if diff < 0 {
+		return -v
+	}
+	return v
 }

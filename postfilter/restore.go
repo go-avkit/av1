@@ -15,6 +15,7 @@ const (
 // restoring a frame allocates nothing after the first frame of a size.
 type Restorer struct {
 	a, b, flt0, flt1, inter []int32
+	win, vs, vq             []int32
 }
 
 func growI32(s []int32, n int) []int32 {
@@ -190,17 +191,57 @@ func (r *Restorer) boxFilter(b *lrBlock, x, y, w, h, set, pass int, F []int32) {
 	s := ((1 << sgrprojMtableBits) + n2e/2) / n2e
 	oneOverN := ((1 << sgrprojRecipBits) + n/2) / n
 	bd := uint(b.bitDepth - 8)
-	for i := -1; i < h+1; i++ {
-		for j := -1; j < w+1; j++ {
-			var a, bb int64
-			for dy := -rad; dy <= rad; dy++ {
-				for dx := -rad; dx <= rad; dx++ {
-					c := int64(b.source(x+j+dx, y+i+dy))
-					a += c * c
-					bb += c
+	// The source samples of the whole window (the block, a margin of 1 for the
+	// a and b arrays, and rad more for the box) are fetched once; the box sums
+	// are then running sums, a vertical one per column and a horizontal one on
+	// it, instead of (2*rad+1)^2 fetches per position. Sums of up to 25 squares
+	// of 12 bit samples fit in an int32.
+	span := 2*rad + 1
+	ww, wh := w+2+2*rad, h+2+2*rad
+	r.win = growI32(r.win, ww*wh)
+	r.vs = growI32(r.vs, ww)
+	r.vq = growI32(r.vq, ww)
+	win, vs, vq := r.win, r.vs, r.vq
+	for yy := 0; yy < wh; yy++ {
+		row := win[yy*ww : (yy+1)*ww]
+		for xx := range row {
+			row[xx] = int32(b.source(x+xx-1-rad, y+yy-1-rad))
+		}
+	}
+	for ri := 0; ri < h+2; ri++ {
+		if ri == 0 {
+			clear(vs)
+			clear(vq)
+			for d := 0; d < span; d++ {
+				for c, v := range win[d*ww : (d+1)*ww] {
+					vs[c] += v
+					vq[c] += v * v
 				}
 			}
-			a = (a + 1<<(2*bd)>>1) >> (2 * bd)
+		} else {
+			add := win[(ri+2*rad)*ww : (ri+2*rad+1)*ww]
+			sub := win[(ri-1)*ww : ri*ww]
+			for c := range vs {
+				vs[c] += add[c] - sub[c]
+				vq[c] += add[c]*add[c] - sub[c]*sub[c]
+			}
+		}
+		// pass 0 reads the a and b rows i with i odd only (row ri = i+1)
+		if pass == 0 && ri&1 == 1 {
+			continue
+		}
+		var sb, sq int32
+		for c := 0; c < span; c++ {
+			sb += vs[c]
+			sq += vq[c]
+		}
+		for j := 0; j < w+2; j++ {
+			if j > 0 {
+				sb += vs[j+2*rad] - vs[j-1]
+				sq += vq[j+2*rad] - vq[j-1]
+			}
+			bb := int64(sb)
+			a := (int64(sq) + 1<<(2*bd)>>1) >> (2 * bd)
 			d := (bb + 1<<bd>>1) >> bd
 			p := max(0, a*n-d*d)
 			z := (p*s + 1<<(sgrprojMtableBits-1)) >> sgrprojMtableBits
@@ -214,8 +255,8 @@ func (r *Restorer) boxFilter(b *lrBlock, x, y, w, h, set, pass int, F []int32) {
 				a2 = ((z << sgrprojSgrBits) + z/2) / (z + 1)
 			}
 			b2 := ((1 << sgrprojSgrBits) - a2) * bb * oneOverN
-			r.a[(i+1)*aw+j+1] = int32(a2)
-			r.b[(i+1)*aw+j+1] = int32((b2 + 1<<(sgrprojRecipBits-1)) >> sgrprojRecipBits)
+			r.a[ri*aw+j] = int32(a2)
+			r.b[ri*aw+j] = int32((b2 + 1<<(sgrprojRecipBits-1)) >> sgrprojRecipBits)
 		}
 	}
 	for i := 0; i < h; i++ {
