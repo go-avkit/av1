@@ -169,6 +169,10 @@ outputs one picture per spatial layer instead of only the highest layer
 (7.18.1), as the Argon streams' md5 does. Super-resolution denominators 9 to 16
 are accepted.
 
+With `RelaxedLimits` and `AllLayers`, all 2763 streams of the Argon coverage
+suite (base and extended profiles, v2.1) match their reference md5 (measured by
+a harness outside this module; the streams are not redistributed here).
+
 ## License
 
 See `LICENSE` and `PATENTS`.
