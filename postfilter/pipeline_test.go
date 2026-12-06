@@ -16,6 +16,7 @@ func pipelineFrame(superres bool) (*header.SequenceHeader, *header.FrameHeader, 
 	fh, in := lrSetup(64, 48, f, [3]int{64, 32, 32}, [3]uint8{header.RestoreWiener, header.RestoreWiener, header.RestoreSgrproj})
 	fh.MiRows, fh.MiCols = 12, 16
 	fh.LF.Level[0], fh.LF.Level[1] = 10, 10
+	fh.Cdef.Damping = 3 // the smallest the header can carry (cdef_damping_minus_3 + 3)
 	if superres {
 		fh.UseSuperres, fh.SuperresDenom, fh.FrameWidth, fh.MiCols = true, 16, 32, 8
 		lr := in.LR
