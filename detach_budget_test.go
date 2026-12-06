@@ -38,3 +38,26 @@ func TestDetachBudgetRefusesManyShowExisting(t *testing.T) {
 		t.Fatalf("%d samples retained", total)
 	}
 }
+
+// The frame end detaches too: pictures already shown in the unit beyond the
+// budget refuse the next frame.
+func TestDetachBudgetRefusesAtFrameEnd(t *testing.T) {
+	d := &Decoder{}
+	if _, err := d.Decode(keyFrame(t)); err != nil {
+		t.Fatal(err)
+	}
+	d.Limits.Header.MaxPicSize = 100
+	d.hook = func(point string, _ *header.FrameHeader) {
+		if point != "finish" {
+			return
+		}
+		var p Picture
+		p.NumPlanes = 1
+		p.Planes[0].Pix = make([]uint16, detachBudgetPictures*100+1)
+		d.pics = append(d.pics, p)
+	}
+	_, err := d.Decode(keyFrame(t))
+	if !errors.Is(err, header.ErrLimit) {
+		t.Fatalf("frame end did not refuse: %v", err)
+	}
+}
