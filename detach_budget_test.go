@@ -147,3 +147,25 @@ func TestDecodeLeavesNoStalePicturePastLen(t *testing.T) {
 		d.pics = append(d.pics[:0], p, p, p)
 	}
 }
+
+// A caller that appends to the returned slice must not plant a picture in the
+// decoder's array past len.
+func TestDecodeResultCannotBeAppendedInPlace(t *testing.T) {
+	d := &Decoder{}
+	pics, err := d.Decode(keyFrame(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cap(pics) != len(pics) {
+		t.Fatalf("cap %d != len %d", cap(pics), len(pics))
+	}
+	p := Picture{NumPlanes: 1}
+	p.Planes[0].Pix = make([]uint16, 16)
+	_ = append(pics, p)
+	all := d.pics[:cap(d.pics)]
+	for k := len(d.pics); k < len(all); k++ {
+		if all[k].Planes[0].Pix != nil {
+			t.Fatalf("caller append reached the decoder's array at %d", k)
+		}
+	}
+}

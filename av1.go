@@ -183,12 +183,12 @@ func (d *Decoder) Decode(tu []byte) ([]Picture, error) {
 	d.trimKeep()
 	objs, err := obu.ParseSection5(tu, d.Limits.OBU)
 	if err != nil {
-		return d.pics, fmt.Errorf("av1: %w", err)
+		return d.shown(), fmt.Errorf("av1: %w", err)
 	}
 	for _, o := range objs {
 		if err := d.obu(o); err != nil {
 			d.cur = nil
-			return d.pics, err
+			return d.shown(), err
 		}
 	}
 	// Spec 7.18.1: with several spatial layers in the operating point, only
@@ -198,8 +198,13 @@ func (d *Decoder) Decode(tu []byte) ([]Picture, error) {
 		clear(d.pics[1:])
 		d.pics = d.pics[:1]
 	}
-	return d.pics, nil
+	return d.shown(), nil
 }
+
+// shown is the slice handed to the caller, with its capacity cut to its length:
+// an append by the caller then reallocates and cannot write into the decoder's
+// array past len, where the next Decode's clear(d.pics) would not reach it.
+func (d *Decoder) shown() []Picture { return d.pics[:len(d.pics):len(d.pics)] }
 
 // spatialLayers is the number of spatial layers of the operating point.
 func (d *Decoder) spatialLayers() int {
