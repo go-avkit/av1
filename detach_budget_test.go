@@ -123,3 +123,54 @@ func TestDecodeClearsStalePictures(t *testing.T) {
 		}
 	}
 }
+
+// After every Decode the whole backing array past len(d.pics) is zero, so
+// clearing len elements at the start of the next call is enough.
+func TestDecodeLeavesNoStalePicturePastLen(t *testing.T) {
+	d := &Decoder{}
+	for i := 0; i < 3; i++ {
+		if _, err := d.Decode(keyFrame(t)); err != nil {
+			t.Fatal(err)
+		}
+		all := d.pics[:cap(d.pics)]
+		for k := len(d.pics); k < len(all); k++ {
+			if all[k].Planes[0].Pix != nil {
+				t.Fatalf("unit %d: picture %d past len holds storage", i, k)
+			}
+		}
+		if len(d.pics) == 0 || d.pics[0].Planes[0].Pix == nil {
+			t.Fatalf("unit %d: no picture", i)
+		}
+		// A larger previous unit, as a burst would leave: len covers it.
+		p := Picture{NumPlanes: 1}
+		p.Planes[0].Pix = make([]uint16, 16)
+		d.pics = append(d.pics[:0], p, p, p)
+	}
+}
+
+// A caller that appends to the returned slice must not plant a picture in the
+// decoder's array past len.
+func TestDecodeResultCannotBeAppendedInPlace(t *testing.T) {
+	d := &Decoder{}
+	// Seed capacity so that the decoder's array is larger than one unit shows.
+	d.pics = make([]Picture, 3)
+	pics, err := d.Decode(keyFrame(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cap(d.pics) < 3 {
+		t.Fatalf("decoder array shrank to %d", cap(d.pics))
+	}
+	if cap(pics) != len(pics) {
+		t.Fatalf("cap %d != len %d", cap(pics), len(pics))
+	}
+	p := Picture{NumPlanes: 1}
+	p.Planes[0].Pix = make([]uint16, 16)
+	_ = append(pics, p)
+	all := d.pics[:cap(d.pics)]
+	for k := len(d.pics); k < len(all); k++ {
+		if all[k].Planes[0].Pix != nil {
+			t.Fatalf("caller append reached the decoder's array at %d", k)
+		}
+	}
+}

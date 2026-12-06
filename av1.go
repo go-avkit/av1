@@ -164,18 +164,17 @@ type pending struct {
 	done  map[int]bool
 }
 
-// Decode decodes one temporal unit in the low-overhead format of spec section
-// 5 (the payload of an IVF frame) and returns the pictures it shows. On an
-// error the pictures completed before it are returned too. The slice and the
-// pictures' planes are valid until the next call.
-func (d *Decoder) Decode(tu []byte) ([]Picture, error) {
+func (d *Decoder) decode(tu []byte) ([]Picture, error) {
 	if !d.started {
 		d.hd.Limits = d.Limits.Header
 		d.hd.OperatingPoint = d.OperatingPoint
 		d.started = true
 	}
 	// Elements past len would keep the previous unit's storage reachable.
-	clear(d.pics[:cap(d.pics)])
+	// Only [0:len) can be non-zero: pictures are appended at len, a fresh
+	// backing array is zero past len, and the layer truncation below clears what
+	// it drops. So clearing len elements is O(pictures shown), not O(cap).
+	clear(d.pics)
 	d.pics = d.pics[:0]
 	d.trimKeep()
 	objs, err := obu.ParseSection5(tu, d.Limits.OBU)
@@ -196,6 +195,18 @@ func (d *Decoder) Decode(tu []byte) ([]Picture, error) {
 		d.pics = d.pics[:1]
 	}
 	return d.pics, nil
+}
+
+// Decode decodes one temporal unit in the low-overhead format of spec section
+// 5 (the payload of an IVF frame) and returns the pictures it shows. On an
+// error the pictures completed before it are returned too. The slice and the
+// pictures' planes are valid until the next call. The capacity of the slice is
+// cut to its length: an append by the caller then reallocates and cannot write
+// into the decoder's array past len, where the next call's clear would not
+// reach it.
+func (d *Decoder) Decode(tu []byte) ([]Picture, error) {
+	pics, err := d.decode(tu)
+	return pics[:len(pics):len(pics)], err
 }
 
 // spatialLayers is the number of spatial layers of the operating point.
