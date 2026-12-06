@@ -130,9 +130,29 @@ func (d *Decoder) detach() error {
 	return nil
 }
 
-// detachBudgetPictures is how many full pictures (all planes) of the largest
-// allowed size the pictures of one temporal unit may hold once detached.
+// detachBudgetPictures times MaxPicSize is how many samples (all planes) the
+// pictures of one temporal unit may hold once detached.
 const detachBudgetPictures = 32
+
+// trimKeep drops the detached storage when it holds more than the budget. The
+// pictures of the previous temporal unit are invalid from this call on, so the
+// storage kept across units, indexed by the position of a picture in its unit,
+// stays within one budget instead of growing with every unit.
+func (d *Decoder) trimKeep() {
+	maxPic := d.Limits.Header.MaxPicSize
+	if maxPic == 0 {
+		maxPic = header.DefaultLimits.MaxPicSize
+	}
+	var held uint64
+	for i := range d.keep {
+		for k := range d.keep[i] {
+			held += uint64(cap(d.keep[i][k]))
+		}
+	}
+	if held > detachBudgetPictures*maxPic {
+		d.keep = nil
+	}
+}
 
 // pending is a frame whose tiles are still arriving.
 type pending struct {
@@ -155,6 +175,7 @@ func (d *Decoder) Decode(tu []byte) ([]Picture, error) {
 		d.started = true
 	}
 	d.pics = d.pics[:0]
+	d.trimKeep()
 	objs, err := obu.ParseSection5(tu, d.Limits.OBU)
 	if err != nil {
 		return d.pics, fmt.Errorf("av1: %w", err)

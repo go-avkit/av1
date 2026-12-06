@@ -61,3 +61,46 @@ func TestDetachBudgetRefusesAtFrameEnd(t *testing.T) {
 		t.Fatalf("frame end did not refuse: %v", err)
 	}
 }
+
+// The detached storage is indexed by the position of a picture in its unit; it
+// must not grow with the number of units when large pictures sit at a
+// different position each time.
+func TestKeepDoesNotGrowAcrossUnits(t *testing.T) {
+	d := &Decoder{}
+	const maxPic = 10000
+	d.Limits.Header.MaxPicSize = maxPic
+	budget := uint64(detachBudgetPictures * maxPic)
+	pic := func(n, stride int) Picture {
+		var p Picture
+		p.NumPlanes = 1
+		p.Planes[0].Pix = make([]uint16, n)
+		p.Planes[0].Stride = stride
+		p.Planes[0].H = n / stride
+		return p
+	}
+	var worst uint64
+	for tu := 0; tu < 50; tu++ {
+		d.pics = d.pics[:0]
+		d.trimKeep() // as Decode does
+		for i := 0; i < tu*30+20; i++ {
+			p := pic(64, 8)
+			if i >= tu*30 {
+				p = pic(maxPic, 100)
+			}
+			if err := d.detach(); err != nil {
+				t.Fatalf("refused: %v", err)
+			}
+			d.pics = append(d.pics, p)
+		}
+		var total uint64
+		for i := range d.keep {
+			for k := range d.keep[i] {
+				total += uint64(cap(d.keep[i][k]))
+			}
+		}
+		worst = max(worst, total)
+	}
+	if worst > 3*budget {
+		t.Fatalf("kept %d samples, budget %d", worst, budget)
+	}
+}
