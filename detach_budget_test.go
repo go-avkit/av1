@@ -152,9 +152,14 @@ func TestDecodeLeavesNoStalePicturePastLen(t *testing.T) {
 // decoder's array past len.
 func TestDecodeResultCannotBeAppendedInPlace(t *testing.T) {
 	d := &Decoder{}
+	// Seed capacity so that the decoder's array is larger than one unit shows.
+	d.pics = make([]Picture, 3)
 	pics, err := d.Decode(keyFrame(t))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if cap(d.pics) < 3 {
+		t.Fatalf("decoder array shrank to %d", cap(d.pics))
 	}
 	if cap(pics) != len(pics) {
 		t.Fatalf("cap %d != len %d", cap(pics), len(pics))
