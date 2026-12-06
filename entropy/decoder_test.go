@@ -164,13 +164,15 @@ func TestDecoderPastEnd(t *testing.T) {
 
 func TestInitRefusals(t *testing.T) {
 	var d Decoder
-	for _, n := range []int{0, 1} {
-		if err := d.Init(make([]byte, n), false); !errors.Is(err, ErrTileTooShort) {
+	if err := d.Init(nil, false); !errors.Is(err, ErrTileTooShort) {
+		t.Fatalf("empty tile: %v", err)
+	}
+	// One byte is legal (8.2.2: numBits = Min(sz*8, 15)); the exit check
+	// decides whether the symbols fit.
+	for _, n := range []int{1, 2} {
+		if err := d.Init(make([]byte, n), false); err != nil {
 			t.Fatalf("len %d: %v", n, err)
 		}
-	}
-	if err := d.Init(make([]byte, 2), false); err != nil {
-		t.Fatal(err)
 	}
 }
 

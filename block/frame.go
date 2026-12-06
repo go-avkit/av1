@@ -94,8 +94,11 @@ var ErrNoReference = errors.New("block: reference slot is empty")
 var ErrBadReference = errors.New("block: reference frame does not match the sequence")
 
 // holdsPlanes reports whether the state keeps every plane of seq's format, so
-// that prediction may read up to its last row and column.
+// that prediction may read up to its last row and column, at seq's bit depth.
 func (st *FrameState) holdsPlanes(seq *header.SequenceHeader) bool {
+	if st.BitDepth != seq.Color.BitDepth {
+		return false
+	}
 	for p := 0; p < seq.Color.NumPlanes && p < 3; p++ {
 		sx, sy := 0, 0
 		if p > 0 {

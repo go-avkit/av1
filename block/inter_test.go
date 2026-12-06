@@ -48,7 +48,7 @@ func synthInter(v byte, miCols, miRows int, data []byte) (*header.SequenceHeader
 	n := miCols * miRows
 	for i := range slots {
 		st := &FrameState{
-			MiRows: miRows, MiCols: miCols, UpscaledWidth: miCols * 4, FrameHeight: miRows * 4,
+			MiRows: miRows, MiCols: miCols, UpscaledWidth: miCols * 4, FrameHeight: miRows * 4, BitDepth: seq.Color.BitDepth,
 			FrameType: header.InterFrame, OrderHint: fh.OrderHints[header.LastFrame+min(i, 6)],
 			MfRefFrames: make([]int8, n), MfMvs: make([]Mv, n), SegmentIDs: make([]uint8, n),
 		}

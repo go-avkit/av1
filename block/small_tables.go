@@ -64,11 +64,14 @@ const (
 	superresNum      = 8
 )
 
-// Caps (design section 5, level 6.3): MaxPicSize 35651584 samples, so at most
-// 35651584/16 mi units, and no side above 16384 samples.
+// Caps re-checked by block for headers built by hand: the most av1.RelaxedLimits
+// lets a frame be (2^27 samples, so 2^27/16 mi units, and no side above 65536
+// samples). header.Limits decides what a decoder accepts; the default is the
+// level 6.3 maxima (35651584 samples, sides up to 16384 by 8704), checked by
+// header before block sees the frame.
 const (
-	maxMiUnits = 35651584 / 16
-	maxMiDim   = 16384 / 4
+	maxMiUnits = 1 << 27 / 16
+	maxMiDim   = 65536 / 4
 )
 
 // Transform classes (get_tx_class).

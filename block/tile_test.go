@@ -126,7 +126,7 @@ func TestDecodeTileRefuses(t *testing.T) {
 	}
 	bad("inter", func(h *header.FrameHeader) { h.FrameIsIntra = false }, ErrUnsupported)
 	bad("huge", func(h *header.FrameHeader) { h.MiCols, h.MiRows = 1<<20, 1<<20 }, nil)
-	bad("wide", func(h *header.FrameHeader) { h.MiCols = 5000 }, nil)
+	bad("wide", func(h *header.FrameHeader) { h.MiCols = 20000 }, nil)
 	bad("no tiles", func(h *header.FrameHeader) { h.Tile.Cols = 0 }, nil)
 	bad("short starts", func(h *header.FrameHeader) { h.Tile.MiColStarts = nil }, nil)
 	bad("empty tile", func(h *header.FrameHeader) { h.Tile.MiRowStarts = []int{0, 0} }, nil)

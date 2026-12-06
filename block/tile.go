@@ -180,7 +180,7 @@ func newTile(seq *header.SequenceHeader, fh *header.FrameHeader, tileNum int, da
 	if seq.Color.SubsamplingX > 1 || seq.Color.SubsamplingY > 1 {
 		return nil, errors.New("block: bad chroma subsampling")
 	}
-	if fh.UseSuperres && (fh.SuperresDenom < header.SuperresDenomMin || fh.SuperresDenom > header.SuperresNum) {
+	if fh.UseSuperres && (fh.SuperresDenom < header.SuperresDenomMin || fh.SuperresDenom > header.SuperresDenomMin+1<<header.SuperresDenomBits-1) {
 		return nil, errors.New("block: bad superres denominator")
 	}
 	for p := 0; p < 3 && p < seq.Color.NumPlanes; p++ {

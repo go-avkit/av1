@@ -433,7 +433,11 @@ func TestErrorsReachTheCaller(t *testing.T) {
 		t.Errorf("short data: %v, want an overread", err)
 	}
 	// A tile too short for the symbol decoder.
-	if _, err := DecodeTile(seq, fh, 0, []byte{1}, &cdf); !errors.Is(err, entropy.ErrTileTooShort) {
+	if _, err := DecodeTile(seq, fh, 0, nil, &cdf); !errors.Is(err, entropy.ErrTileTooShort) {
+		t.Errorf("empty tile: %v", err)
+	}
+	// One byte starts legally and runs out: an overread, not a refusal.
+	if _, err := DecodeTile(seq, fh, 0, []byte{1}, &cdf); !errors.Is(err, entropy.ErrOverread) {
 		t.Errorf("one byte: %v", err)
 	}
 }

@@ -117,7 +117,7 @@ func TestNewTileRefuses(t *testing.T) {
 			fh.UseSuperres, fh.SuperresDenom = true, header.SuperresDenomMin-1
 		}},
 		{"superres denom high", func(_ *header.SequenceHeader, fh *header.FrameHeader) {
-			fh.UseSuperres, fh.SuperresDenom = true, header.SuperresNum+1
+			fh.UseSuperres, fh.SuperresDenom = true, header.SuperresDenomMin+1<<header.SuperresDenomBits
 		}},
 		{"lr size small", func(_ *header.SequenceHeader, fh *header.FrameHeader) {
 			fh.Lr.Type[0], fh.Lr.LoopRestorationSize[0] = header.RestoreWiener, 16
@@ -155,5 +155,19 @@ func TestNewTileRefuses(t *testing.T) {
 	// A valid header passes the same checks.
 	if _, err := newTile(seq, fh, 0, make([]byte, 64), &cdf); err != nil {
 		t.Errorf("valid header refused: %v", err)
+	}
+}
+
+// TestNewTileAcceptsEverySuperresDenominator pins the legal range of 5.9.8:
+// coded_denom is 3 bits, so SuperresDenom runs from 9 to 16.
+func TestNewTileAcceptsEverySuperresDenominator(t *testing.T) {
+	for d := header.SuperresDenomMin; d < header.SuperresDenomMin+1<<header.SuperresDenomBits; d++ {
+		seq, fh := synth(0, 40, 24)
+		fh.UseSuperres, fh.SuperresDenom = true, d
+		var cdf entropy.CDFs
+		cdf.InitDefaults(fh.Quant.BaseQIdx)
+		if _, err := newTile(seq, fh, 0, make([]byte, 64), &cdf); err != nil {
+			t.Errorf("denominator %d: %v", d, err)
+		}
 	}
 }
