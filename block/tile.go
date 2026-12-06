@@ -173,8 +173,7 @@ func newTile(seq *header.SequenceHeader, fh *header.FrameHeader, tileNum int, da
 	}
 	// Caps of design section 5 (level 6.3), re-checked here because the frame
 	// header may come from a caller that built it by hand. int64: 32-bit safe.
-	if fh.MiRows <= 0 || fh.MiCols <= 0 || int64(fh.MiRows)*int64(fh.MiCols) > maxMiUnits ||
-		fh.MiRows > maxMiDim || fh.MiCols > maxMiDim {
+	if !miWithinCaps(fh.MiRows, fh.MiCols) {
 		return nil, fmt.Errorf("block: frame of %dx%d mi units exceeds the caps", fh.MiCols, fh.MiRows)
 	}
 	if seq.Color.SubsamplingX > 1 || seq.Color.SubsamplingY > 1 {

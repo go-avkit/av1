@@ -88,7 +88,25 @@ type Decoder struct {
 // detach copies the planes of the pictures already output in this temporal
 // unit out of the pipeline's and the reference slots' storage, which the next
 // frame of the unit overwrites.
-func (d *Decoder) detach() {
+//
+// The copies are bounded: a temporal unit may show a slot any number of times
+// (a show_existing_frame OBU is a few bytes), so the samples held are limited to
+// detachBudgetPictures times Limits.Header.MaxPicSize and a *header.LimitError
+// is returned beyond that.
+func (d *Decoder) detach() error {
+	maxPic := d.Limits.Header.MaxPicSize
+	if maxPic == 0 {
+		maxPic = header.DefaultLimits.MaxPicSize
+	}
+	var held uint64
+	for i := range d.pics {
+		for k := 0; k < d.pics[i].NumPlanes; k++ {
+			held += uint64(len(d.pics[i].Planes[k].Pix))
+		}
+	}
+	if budget := detachBudgetPictures * maxPic; held > budget {
+		return &header.LimitError{What: "samples held by the pictures of a temporal unit", Value: held, Max: budget}
+	}
 	for len(d.keep) < len(d.pics) {
 		d.keep = append(d.keep, [3][]uint16{})
 	}
@@ -109,7 +127,12 @@ func (d *Decoder) detach() {
 			q.Pix = buf
 		}
 	}
+	return nil
 }
+
+// detachBudgetPictures is how many full pictures (all planes) of the largest
+// allowed size the pictures of one temporal unit may hold once detached.
+const detachBudgetPictures = 32
 
 // pending is a frame whose tiles are still arriving.
 type pending struct {
@@ -208,7 +231,9 @@ func (d *Decoder) obu(o obu.OBU) error {
 // showExisting outputs the frame held by slot FrameToShowMapIdx (7.21). A shown
 // key frame also reloads every slot from it.
 func (d *Decoder) showExisting(fh *header.FrameHeader) error {
-	d.detach()
+	if err := d.detach(); err != nil {
+		return err
+	}
 	idx := fh.FrameToShowMapIdx
 	st := d.states[idx]
 	if st == nil {
@@ -307,7 +332,9 @@ func (d *Decoder) finish(c *pending) error {
 		curr[p] = postfilter.Plane{Pix: pix, Stride: stride, W: w, H: h}
 	}
 	d.at("finish", c.fh)
-	d.detach()
+	if err := d.detach(); err != nil {
+		return err
+	}
 	var obs postfilter.Observer
 	if d.observe != nil {
 		d.observe("pre_filter", &curr)

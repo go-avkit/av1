@@ -138,8 +138,7 @@ func relDist(seq *header.SequenceHeader, a, b uint32) int {
 // NewFrame prepares the decoding of one frame. slots holds the reference slots
 // (nil for an empty slot); it is read only for inter frames.
 func NewFrame(seq *header.SequenceHeader, fh *header.FrameHeader, slots [header.NumRefFrames]*FrameState) (*Frame, error) {
-	if fh.MiRows <= 0 || fh.MiCols <= 0 || int64(fh.MiRows)*int64(fh.MiCols) > maxMiUnits ||
-		fh.MiRows > maxMiDim || fh.MiCols > maxMiDim {
+	if !miWithinCaps(fh.MiRows, fh.MiCols) {
 		return nil, fmt.Errorf("block: frame of %dx%d mi units exceeds the caps", fh.MiCols, fh.MiRows)
 	}
 	f := &Frame{seq: seq, fh: fh}
