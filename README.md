@@ -176,10 +176,13 @@ dimensions (`MiCols` is `2*((w+7)>>3)`), so `block` re-checks a frame against
 caps that include that rounding: at most 2^23 + 2^16 + 4 mi units.
 
 The pictures a temporal unit shows are copied out of the pipeline buffers
-(`detach`), because a temporal unit may show the same slot any number of times
-with a few bytes each (`show_existing_frame`). The copies are budgeted: a
-temporal unit may hold at most 32 x `MaxPicSize` samples (all planes), and a
-`*header.LimitError` is returned beyond that.
+(`detach`), because the next frame of the unit overwrites that storage. A
+temporal unit may show the same slot any number of times with a few bytes each
+(`show_existing_frame`), so the copies are budgeted: the pictures already
+output may hold at most 32 x `MaxPicSize` samples (all planes) when the next
+frame is decoded, and a `*header.LimitError` is returned beyond that. This is a
+bound on the copies in flight, not an exact cap on the memory of a `Decoder`;
+under `RelaxedLimits` the budget itself is large (32 x 2^27 samples).
 
 With `RelaxedLimits` and `AllLayers`, all 2763 streams of the Argon coverage
 suite (base and extended profiles, v2.1) match their reference md5 at v0.6.0
