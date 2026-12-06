@@ -174,6 +174,8 @@ func (d *Decoder) Decode(tu []byte) ([]Picture, error) {
 		d.hd.OperatingPoint = d.OperatingPoint
 		d.started = true
 	}
+	// Elements past len would keep the previous unit's storage reachable.
+	clear(d.pics[:cap(d.pics)])
 	d.pics = d.pics[:0]
 	d.trimKeep()
 	objs, err := obu.ParseSection5(tu, d.Limits.OBU)
@@ -190,6 +192,7 @@ func (d *Decoder) Decode(tu []byte) ([]Picture, error) {
 	// the highest layer of the temporal unit (its last shown frame) is output.
 	if n := len(d.pics); n > 1 && !d.AllLayers && d.spatialLayers() > 1 {
 		d.pics[0] = d.pics[n-1]
+		clear(d.pics[1:])
 		d.pics = d.pics[:1]
 	}
 	return d.pics, nil

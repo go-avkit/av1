@@ -104,3 +104,22 @@ func TestKeepDoesNotGrowAcrossUnits(t *testing.T) {
 		t.Fatalf("kept %d samples, budget %d", worst, budget)
 	}
 }
+
+// Decode must not leave the previous unit's pictures reachable past len(d.pics).
+func TestDecodeClearsStalePictures(t *testing.T) {
+	d := &Decoder{}
+	for i := 0; i < 5; i++ {
+		var p Picture
+		p.NumPlanes = 1
+		p.Planes[0].Pix = make([]uint16, 16)
+		d.pics = append(d.pics, p)
+	}
+	if _, err := d.Decode(keyFrame(t)); err != nil {
+		t.Fatal(err)
+	}
+	for i := len(d.pics); i < cap(d.pics); i++ {
+		if d.pics[:cap(d.pics)][i].Planes[0].Pix != nil {
+			t.Fatalf("stale picture %d still holds storage", i)
+		}
+	}
+}
