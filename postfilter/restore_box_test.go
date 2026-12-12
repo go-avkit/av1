@@ -113,7 +113,7 @@ func TestBoxFilterMatchesSpec(t *testing.T) {
 					b.stripeEnd = max(b.stripeStart+1+rng.Intn(ph), 2)
 					want := make([]int32, w*h)
 					boxFilterRef(b, x, y, w, h, set, pass, want)
-					var r Restorer
+					var r refRestorer
 					got := make([]int32, w*h)
 					r.boxFilter(b, x, y, w, h, set, pass, got)
 					for i := range got {
