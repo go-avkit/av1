@@ -85,7 +85,7 @@ func TestRestoreIdentityAndCopy(t *testing.T) {
 
 // restoreRef is the loop over 4x4 blocks of 7.17 and 7.17.1.
 func restoreRef(fh *header.FrameHeader, f Format, in *Info, cur, cdef, lr *[3]Plane) {
-	var r Restorer
+	var r refRestorer
 	for y := 0; y < fh.FrameHeight; y += 4 {
 		for x := 0; x < fh.UpscaledWidth; x += 4 {
 			for plane := 0; plane < f.NumPlanes; plane++ {

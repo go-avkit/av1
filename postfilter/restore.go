@@ -1,6 +1,9 @@
 package postfilter
 
-import "github.com/go-avkit/av1/header"
+import (
+	"github.com/go-avkit/av1/header"
+	"github.com/go-videodsp/kernels/looprestoration"
+)
 
 // Constants of 3 (loop restoration).
 const (
@@ -14,8 +17,9 @@ const (
 // Restorer holds the scratch arrays of the loop restoration process so that
 // restoring a frame allocates nothing after the first frame of a size.
 type Restorer struct {
-	a, b, flt0, flt1, inter []int32
-	win, vs, vq             []int32
+	win     []uint16 // the (w+6) x (h+6) source window of a block
+	tmp     []int16  // Wiener intermediate
+	scratch []int32  // self guided a and b arrays
 }
 
 func growI32(s []int32, n int) []int32 {
@@ -46,6 +50,36 @@ func (b *lrBlock) source(x, y int) int {
 		return int(b.cur.Pix[y*b.cur.Stride+x])
 	}
 	return int(b.cdef.Pix[y*b.cdef.Stride+x])
+}
+
+// window fills win, of (w+6) columns and (h+6) rows, with the samples
+// source(x+c-3, y+r-3): the window the looprestoration kernels filter. It is
+// source applied to a whole row at a time, the row clamped and its plane chosen
+// once and the columns that need no clamping copied.
+func (b *lrBlock) window(win []uint16, x, y, w, h int) {
+	n := w + 6
+	left := min(n, max(0, 3-x))
+	right := max(left, min(n, b.planeEndX-(x-3)+1))
+	for r := 0; r < h+6; r++ {
+		yy := max(0, min(b.planeEndY, y+r-3))
+		p := b.cdef
+		if yy < b.stripeStart {
+			yy = max(b.stripeStart-2, yy)
+			p = b.cur
+		} else if yy > b.stripeEnd {
+			yy = min(b.stripeEnd+2, yy)
+			p = b.cur
+		}
+		row := p.Pix[yy*p.Stride : yy*p.Stride+b.planeEndX+1]
+		d := win[r*n : (r+1)*n]
+		for i := 0; i < left; i++ {
+			d[i] = row[0]
+		}
+		copy(d[left:right], row[x-3+left:x-3+right])
+		for i := right; i < n; i++ {
+			d[i] = row[b.planeEndX]
+		}
+	}
 }
 
 // Restore is the loop restoration process (7.17). upCurr is UpscaledCurrFrame,
@@ -113,182 +147,47 @@ func wienerCoeff(c [3]int8) (filter [7]int) {
 	return
 }
 
-// wiener is the Wiener filter process (7.17.4).
-func (r *Restorer) wiener(b *lrBlock, out *Plane, u *LRUnit, x, y, w, h int) {
-	round0, round1 := uint(3), uint(11)
-	if b.bitDepth == 12 {
-		round0, round1 = 5, 9
+// fillWindow sizes r.win for a w x h block at (x, y), fills it and returns it.
+func (r *Restorer) fillWindow(b *lrBlock, x, y, w, h int) []uint16 {
+	n := (w + 6) * (h + 6)
+	if cap(r.win) < n {
+		r.win = make([]uint16, n)
 	}
-	vfilter, hfilter := wienerCoeff(u.Wiener[0]), wienerCoeff(u.Wiener[1])
-	r.inter = growI32(r.inter, (h+6)*w)
-	offset := 1 << (uint(b.bitDepth) + filterBits - round0 - 1)
-	limit := 1<<(uint(b.bitDepth)+1+filterBits-round0) - 1
-	for rr := 0; rr < h+6; rr++ {
-		for c := 0; c < w; c++ {
-			s := 0
-			for t := 0; t < 7; t++ {
-				s += hfilter[t] * b.source(x+c+t-3, y+rr-3)
-			}
-			r.inter[rr*w+c] = int32(clip3(-offset, limit-offset, round2(s, round0)))
-		}
-	}
-	maxV := 1<<uint(b.bitDepth) - 1
-	for rr := 0; rr < h; rr++ {
-		for c := 0; c < w; c++ {
-			s := 0
-			for t := 0; t < 7; t++ {
-				s += vfilter[t] * int(r.inter[(rr+t)*w+c])
-			}
-			out.Pix[(y+rr)*out.Stride+x+c] = uint16(clip3(0, maxV, round2(s, round1)))
-		}
-	}
+	r.win = r.win[:n]
+	b.window(r.win, x, y, w, h)
+	return r.win
 }
 
-// selfGuided is the self guided filter process (7.17.2).
+// wiener is the Wiener filter process (7.17.4), run by the looprestoration
+// kernel on the block's source window. The samples of the window come from the
+// decoded frame, below 1 << BitDepth, which the kernel requires.
+func (r *Restorer) wiener(b *lrBlock, out *Plane, u *LRUnit, x, y, w, h int) {
+	vf, hf := wienerCoeff(u.Wiener[0]), wienerCoeff(u.Wiener[1])
+	p := looprestoration.WienerParams{BitDepth: b.bitDepth}
+	for i := range vf {
+		p.VFilter[i], p.HFilter[i] = int16(vf[i]), int16(hf[i])
+	}
+	if need := (h + 6) * w; cap(r.tmp) < need {
+		r.tmp = make([]int16, need)
+	}
+	win := r.fillWindow(b, x, y, w, h)
+	looprestoration.Wiener(out.Pix[y*out.Stride+x:], out.Stride, win, w+6, w, h, &p, r.tmp)
+}
+
+// selfGuided is the self guided filter process (7.17.2), run by the
+// looprestoration kernel on the block's source window.
 func (r *Restorer) selfGuided(b *lrBlock, out *Plane, u *LRUnit, x, y, w, h int) {
 	set := int(u.SgrSet)
-	r0, r1 := int(SgrParams[set][0]), int(SgrParams[set][2])
-	r.flt0 = growI32(r.flt0, h*w)
-	r.flt1 = growI32(r.flt1, h*w)
-	if r0 != 0 {
-		r.boxFilter(b, x, y, w, h, set, 0, r.flt0)
+	p := looprestoration.SelfGuidedParams{
+		Radius:   [2]int{int(SgrParams[set][0]), int(SgrParams[set][2])},
+		Eps:      [2]int{int(SgrParams[set][1]), int(SgrParams[set][3])},
+		W0:       int(u.SgrXqd[0]),
+		W1:       int(u.SgrXqd[1]),
+		BitDepth: b.bitDepth,
 	}
-	if r1 != 0 {
-		r.boxFilter(b, x, y, w, h, set, 1, r.flt1)
+	if need := looprestoration.SelfGuidedScratch(w, h); cap(r.scratch) < need {
+		r.scratch = make([]int32, need)
 	}
-	w0, w1 := int(u.SgrXqd[0]), int(u.SgrXqd[1])
-	w2 := 1<<sgrprojPrjBits - w0 - w1
-	maxV := 1<<uint(b.bitDepth) - 1
-	for i := 0; i < h; i++ {
-		for j := 0; j < w; j++ {
-			uu := int(b.cdef.Pix[(y+i)*b.cdef.Stride+x+j]) << sgrprojRstBits
-			v := w1 * uu
-			if r0 != 0 {
-				v += w0 * int(r.flt0[i*w+j])
-			} else {
-				v += w0 * uu
-			}
-			if r1 != 0 {
-				v += w2 * int(r.flt1[i*w+j])
-			} else {
-				v += w2 * uu
-			}
-			s := round2(v, sgrprojRstBits+sgrprojPrjBits)
-			out.Pix[(y+i)*out.Stride+x+j] = uint16(clip3(0, maxV, s))
-		}
-	}
-}
-
-// boxFilter is the box filter process (7.17.3); it writes the h x w output F.
-func (r *Restorer) boxFilter(b *lrBlock, x, y, w, h, set, pass int, F []int32) {
-	rad := int(SgrParams[set][pass*2])
-	eps := int64(SgrParams[set][pass*2+1])
-	aw := w + 2
-	r.a = growI32(r.a, (h+2)*aw)
-	r.b = growI32(r.b, (h+2)*aw)
-	n := int64((2*rad + 1) * (2*rad + 1))
-	n2e := n * n * eps
-	s := ((1 << sgrprojMtableBits) + n2e/2) / n2e
-	oneOverN := ((1 << sgrprojRecipBits) + n/2) / n
-	bd := uint(b.bitDepth - 8)
-	// The source samples of the whole window (the block, a margin of 1 for the
-	// a and b arrays, and rad more for the box) are fetched once; the box sums
-	// are then running sums, a vertical one per column and a horizontal one on
-	// it, instead of (2*rad+1)^2 fetches per position. Sums of up to 25 squares
-	// of 12 bit samples fit in an int32.
-	span := 2*rad + 1
-	ww, wh := w+2+2*rad, h+2+2*rad
-	r.win = growI32(r.win, ww*wh)
-	r.vs = growI32(r.vs, ww)
-	r.vq = growI32(r.vq, ww)
-	win, vs, vq := r.win, r.vs, r.vq
-	for yy := 0; yy < wh; yy++ {
-		row := win[yy*ww : (yy+1)*ww]
-		for xx := range row {
-			row[xx] = int32(b.source(x+xx-1-rad, y+yy-1-rad))
-		}
-	}
-	for ri := 0; ri < h+2; ri++ {
-		if ri == 0 {
-			clear(vs)
-			clear(vq)
-			for d := 0; d < span; d++ {
-				for c, v := range win[d*ww : (d+1)*ww] {
-					vs[c] += v
-					vq[c] += v * v
-				}
-			}
-		} else {
-			add := win[(ri+2*rad)*ww : (ri+2*rad+1)*ww]
-			sub := win[(ri-1)*ww : ri*ww]
-			for c := range vs {
-				vs[c] += add[c] - sub[c]
-				vq[c] += add[c]*add[c] - sub[c]*sub[c]
-			}
-		}
-		// pass 0 reads the a and b rows i with i odd only (row ri = i+1)
-		if pass == 0 && ri&1 == 1 {
-			continue
-		}
-		var sb, sq int32
-		for c := 0; c < span; c++ {
-			sb += vs[c]
-			sq += vq[c]
-		}
-		for j := 0; j < w+2; j++ {
-			if j > 0 {
-				sb += vs[j+2*rad] - vs[j-1]
-				sq += vq[j+2*rad] - vq[j-1]
-			}
-			bb := int64(sb)
-			a := (int64(sq) + 1<<(2*bd)>>1) >> (2 * bd)
-			d := (bb + 1<<bd>>1) >> bd
-			p := max(0, a*n-d*d)
-			z := (p*s + 1<<(sgrprojMtableBits-1)) >> sgrprojMtableBits
-			var a2 int64
-			switch {
-			case z >= 255:
-				a2 = 256
-			case z == 0:
-				a2 = 1
-			default:
-				a2 = ((z << sgrprojSgrBits) + z/2) / (z + 1)
-			}
-			b2 := ((1 << sgrprojSgrBits) - a2) * bb * oneOverN
-			r.a[ri*aw+j] = int32(a2)
-			r.b[ri*aw+j] = int32((b2 + 1<<(sgrprojRecipBits-1)) >> sgrprojRecipBits)
-		}
-	}
-	for i := 0; i < h; i++ {
-		shift := uint(5)
-		if pass == 0 && i&1 == 1 {
-			shift = 4
-		}
-		for j := 0; j < w; j++ {
-			var a, bb int64
-			for dy := -1; dy <= 1; dy++ {
-				for dx := -1; dx <= 1; dx++ {
-					var weight int64
-					if pass == 0 {
-						if (i+dy)&1 != 0 {
-							weight = 5
-							if dx == 0 {
-								weight = 6
-							}
-						}
-					} else {
-						weight = 3
-						if dx == 0 || dy == 0 {
-							weight = 4
-						}
-					}
-					a += weight * int64(r.a[(i+dy+1)*aw+j+dx+1])
-					bb += weight * int64(r.b[(i+dy+1)*aw+j+dx+1])
-				}
-			}
-			v := a*int64(b.cdef.Pix[(y+i)*b.cdef.Stride+x+j]) + bb
-			sh := sgrprojSgrBits + shift - sgrprojRstBits
-			F[i*w+j] = int32((v + 1<<(sh-1)) >> sh)
-		}
-	}
+	win := r.fillWindow(b, x, y, w, h)
+	looprestoration.SelfGuided(out.Pix[y*out.Stride+x:], out.Stride, win, w+6, w, h, &p, r.scratch)
 }
