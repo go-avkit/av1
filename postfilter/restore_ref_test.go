@@ -1,5 +1,12 @@
 package postfilter
 
+func growI32(s []int32, n int) []int32 {
+	if cap(s) < n {
+		return make([]int32, n)
+	}
+	return s[:n]
+}
+
 // refRestorer is the scalar transcription of the Wiener (7.17.4) and self
 // guided (7.17.2, 7.17.3) filters that Restorer used before it called the
 // go-videodsp/kernels looprestoration kernels. It is the oracle the kernels

@@ -2,6 +2,7 @@ package postfilter
 
 import (
 	"errors"
+	"math"
 	"math/rand"
 	"testing"
 
@@ -124,6 +125,77 @@ func TestPipelineGrainOnACopy(t *testing.T) {
 	}
 	if !differs {
 		t.Fatal("film grain left the picture unchanged")
+	}
+}
+
+func TestPipelineRefusesRestorationUnitSize(t *testing.T) {
+	for _, size := range []int{0, -1, 31, 48, 257, 512} {
+		seq, fh, in, curr := pipelineFrame(false)
+		fh.Lr.UsesLr = true
+		fh.Lr.Type[0] = header.RestoreWiener
+		in.LR[0].UnitSize = size
+		var p Pipeline
+		if _, err := p.Run(seq, fh, in, curr, nil); !errors.Is(err, ErrRestorationUnit) {
+			t.Errorf("unit size %d: %v", size, err)
+		}
+		// A plane that is not restored carries no constraint.
+		fh.Lr.Type[0] = header.RestoreNone
+		if _, err := p.Run(seq, fh, in, curr, nil); errors.Is(err, ErrRestorationUnit) {
+			t.Errorf("unit size %d of an unrestored plane: %v", size, err)
+		}
+	}
+}
+
+func TestCheckRestorationUnits(t *testing.T) {
+	f := Format{NumPlanes: 3, SubX: 1, SubY: 1, BitDepth: 8}
+	check := func(uses bool, typ uint8, size int) error {
+		fh, in := lrSetup(64, 48, f, [3]int{64, 32, 32}, [3]uint8{header.RestoreNone, header.RestoreNone, header.RestoreNone})
+		fh.Lr.UsesLr = uses
+		fh.Lr.Type[1] = typ
+		in.LR[1].UnitSize = size
+		return checkRestorationUnits(fh, f, in)
+	}
+	for _, size := range []int{32, 64, 128, 256} {
+		if err := check(true, header.RestoreWiener, size); err != nil {
+			t.Errorf("size %d: %v", size, err)
+		}
+	}
+	for _, size := range []int{-1, 0, 1, 31, 48, 257, 512} {
+		if err := check(true, header.RestoreSgrproj, size); !errors.Is(err, ErrRestorationUnit) {
+			t.Errorf("size %d: %v", size, err)
+		}
+		if err := check(false, header.RestoreSgrproj, size); err != nil {
+			t.Errorf("size %d with loop restoration off: %v", size, err)
+		}
+		if err := check(true, header.RestoreNone, size); err != nil {
+			t.Errorf("size %d of an unrestored plane: %v", size, err)
+		}
+	}
+}
+
+func TestCheckRestorationUnitTable(t *testing.T) {
+	f := Format{NumPlanes: 1, BitDepth: 8}
+	mk := func(w, size, cols, rows, n int) error {
+		fh, in := lrSetup(w, 48, f, [3]int{size, size, size}, [3]uint8{header.RestoreWiener})
+		lp := &in.LR[0]
+		lp.UnitCols, lp.UnitRows, lp.Units = cols, rows, make([]LRUnit, n)
+		return checkRestorationUnits(fh, f, in)
+	}
+	if err := mk(512, 256, 2, 1, 2); err != nil {
+		t.Errorf("valid: %v", err)
+	}
+	for name, err := range map[string]error{
+		"wide last unit": mk(512, 256, 1, 1, 1),
+		"no rows":        mk(512, 256, 2, 0, 2),
+		"no columns":     mk(512, 256, 0, 1, 2),
+		"short table":    mk(512, 256, 2, 1, 1),
+		"nil table":      mk(512, 256, 2, 1, 0),
+		"rows overflow":  mk(512, 256, 2, math.MaxInt, 0),
+		"unit past edge": mk(100, 64, 3, 1, 3),
+	} {
+		if !errors.Is(err, ErrRestorationUnit) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
 

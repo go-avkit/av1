@@ -121,6 +121,71 @@ func restoreRef(fh *header.FrameHeader, f Format, in *Info, cur, cdef, lr *[3]Pl
 	}
 }
 
+// TestRestoreUnit256PositiveW0 compares the kernel path with the scalar spec
+// oracle at the largest unit size lr_params can declare (256, so blocks of up
+// to 1.5 * 256 = 384 samples at the right edge) with Wiener filters whose
+// outermost tap (W0) is positive, up to its maximum 10 (wiener_taps_max).
+func TestRestoreUnit256PositiveW0(t *testing.T) {
+	taps := [][2][3]int8{
+		{{10, 8, 46}, {10, 8, 46}},
+		{{1, -23, -17}, {7, 0, 20}},
+		{{5, -9, 30}, {-5, -23, -17}},
+	}
+	cases := []struct {
+		w, h int
+		f    Format
+	}{
+		{380, 70, Format{3, 1, 1, 8}},   // one unit of 380 samples, below the 384 bound
+		{520, 140, Format{3, 1, 1, 10}}, // 256 and 264 samples
+		{300, 67, Format{1, 0, 0, 8}},
+		{512, 66, Format{1, 0, 0, 10}},
+	}
+	for ci, c := range cases {
+		rng := rand.New(rand.NewSource(int64(100 + ci)))
+		fh, in := lrSetup(c.w, c.h, c.f, [3]int{256, 128, 128}, [3]uint8{header.RestoreSwitchable, header.RestoreSwitchable, header.RestoreSwitchable})
+		if err := checkRestorationUnits(fh, c.f, in); err != nil {
+			t.Fatalf("case %d: %v", ci, err)
+		}
+		for p := 0; p < c.f.NumPlanes; p++ {
+			for i := range in.LR[p].Units {
+				u := &in.LR[p].Units[i]
+				u.Type = header.RestoreWiener
+				if i%3 == 2 {
+					u.Type = header.RestoreSgrproj
+					u.SgrSet = uint8(rng.Intn(16))
+					u.SgrXqd = [2]int8{int8(rng.Intn(96) - 96), int8(rng.Intn(128) - 32)}
+				}
+				u.Wiener = taps[(i+p)%len(taps)]
+				if p > 0 {
+					u.Wiener[0][0], u.Wiener[1][0] = 0, 0
+				}
+			}
+		}
+		maxV := 1<<uint(c.f.BitDepth) - 1
+		fill := func(p, y, x int) int { return (x*5 + y*3 + rng.Intn(maxV/3+1) + p*11) & maxV }
+		cdef := newPlanes(c.f, fh, fill)
+		cur := newPlanes(c.f, fh, fill)
+		want := newPlanes(c.f, fh, func(p, y, x int) int { return int(cdef[p].Pix[y*cdef[p].Stride+x]) })
+		restoreRef(fh, c.f, in, cur, cdef, want)
+		got := newPlanes(c.f, fh, func(p, y, x int) int { return 0 })
+		var r Restorer
+		r.Restore(fh, c.f, in, cur, cdef, got)
+		samePlanes(t, c.f, fh, got, want, "unit 256")
+		changed := false
+		for y := 0; y < want[0].H && !changed; y++ {
+			for x := 0; x < want[0].W; x++ {
+				if want[0].Pix[y*want[0].Stride+x] != cdef[0].Pix[y*cdef[0].Stride+x] {
+					changed = true
+					break
+				}
+			}
+		}
+		if !changed {
+			t.Fatalf("case %d: the filters changed nothing", ci)
+		}
+	}
+}
+
 func TestRestoreMatchesBlockwiseSpec(t *testing.T) {
 	cases := []struct {
 		w, h int
