@@ -3,7 +3,9 @@ package postfilter
 import (
 	"errors"
 	"math"
+	"math/bits"
 	"math/rand"
+	"strings"
 	"testing"
 
 	"github.com/go-avkit/av1/header"
@@ -35,6 +37,10 @@ func pipelineFrame(superres bool) (*header.SequenceHeader, *header.FrameHeader, 
 	for p := range in.LR {
 		for i := range in.LR[p].Units {
 			in.LR[p].Units[i] = LRUnit{Type: header.RestoreWiener, Wiener: [2][3]int8{{3, -7, 12}, {-2, 5, 9}}}
+			if p > 0 {
+				// Tap 0 of a chroma Wiener filter is always 0 (5.11.58).
+				in.LR[p].Units[i].Wiener[0][0], in.LR[p].Units[i].Wiener[1][0] = 0, 0
+			}
 			if p == 2 {
 				in.LR[p].Units[i] = LRUnit{Type: header.RestoreSgrproj, SgrSet: 3, SgrXqd: [2]int8{-30, 20}}
 			}
@@ -181,7 +187,12 @@ func TestCheckRestorationUnits(t *testing.T) {
 
 func TestCheckRestorationUnitTable(t *testing.T) {
 	f := Format{NumPlanes: 1, BitDepth: 8}
-	mk := func(w, size, cols, rows, n int) error {
+	mk := func(w, size, cols, rows, n int) (err error) {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("w %d size %d %dx%d table %d: panic %v", w, size, cols, rows, n, r)
+			}
+		}()
 		fh, in := lrSetup(w, 48, f, [3]int{size, size, size}, [3]uint8{header.RestoreWiener})
 		lp := &in.LR[0]
 		lp.UnitCols, lp.UnitRows, lp.Units = cols, rows, make([]LRUnit, n)
@@ -207,18 +218,94 @@ func TestCheckRestorationUnitTable(t *testing.T) {
 
 // unitErr runs checkRestorationUnits on a 64x48 one-plane frame whose single
 // unit is u; a panic is reported as a failure of the assertion, not a crash.
-func unitErr(t *testing.T, u LRUnit) (err error) {
+func unitErr(t *testing.T, u LRUnit) error {
+	t.Helper()
+	return unitErrPlane(t, u, 0)
+}
+
+// unitErrPlane is unitErr with u in plane pl of a 4:2:0 frame.
+func unitErrPlane(t *testing.T, u LRUnit, pl int) (err error) {
 	t.Helper()
 	defer func() {
 		if r := recover(); r != nil {
-			t.Errorf("unit %+v: panic %v", u, r)
+			t.Errorf("plane %d unit %+v: panic %v", pl, u, r)
 		}
 	}()
-	f := Format{NumPlanes: 1, BitDepth: 8}
-	fh, in := lrSetup(64, 48, f, [3]int{64, 64, 64}, [3]uint8{header.RestoreSwitchable})
-	in.LR[0].Units = []LRUnit{u}
-	in.LR[0].UnitCols, in.LR[0].UnitRows = 1, 1
+	f := Format{NumPlanes: 3, SubX: 1, SubY: 1, BitDepth: 8}
+	var types [3]uint8
+	types[pl] = header.RestoreSwitchable
+	fh, in := lrSetup(64, 48, f, [3]int{64, 64, 64}, types)
+	in.LR[pl].Units = []LRUnit{u}
+	in.LR[pl].UnitCols, in.LR[pl].UnitRows = 1, 1
 	return checkRestorationUnits(fh, f, in)
+}
+
+// A unit column count whose product with the unit size wraps a 32-bit int must
+// be refused by the width check, not slip through it: on 386 (UnitCols-1)*256
+// is 0 for 1<<24+1 columns, and only the division keeps the check honest.
+func TestCheckRestorationUnitColumnsDoNotWrap(t *testing.T) {
+	f := Format{NumPlanes: 1, BitDepth: 8}
+	type tc struct{ size, cols int }
+	cases := []tc{{256, math.MaxInt}}
+	// (cols-1)*size is 2^UintSize, which is 0 in an int, whatever the width of int.
+	for k := 5; k <= 8; k++ {
+		cases = append(cases, tc{1 << k, 1<<(bits.UintSize-k) + 1}, tc{1 << k, 1<<(bits.UintSize-k-1) + 1})
+	}
+	for _, c := range cases {
+		fh, in := lrSetup(64, 48, f, [3]int{c.size, c.size, c.size}, [3]uint8{header.RestoreWiener})
+		in.LR[0].UnitCols = c.cols
+		err := checkRestorationUnits(fh, f, in)
+		if !errors.Is(err, ErrRestorationUnit) || !strings.Contains(err.Error(), "last unit") {
+			t.Errorf("size %d, %d columns: %v", c.size, c.cols, err)
+		}
+	}
+}
+
+func TestCheckUnitContentsBitstreamExact(t *testing.T) {
+	// Chroma Wiener tap 0 is 0 (5.11.58); luma takes the whole range.
+	for _, pl := range []int{1, 2} {
+		for pass := 0; pass < 2; pass++ {
+			u := LRUnit{Type: header.RestoreWiener}
+			if err := unitErrPlane(t, u, pl); err != nil {
+				t.Errorf("plane %d zero tap: %v", pl, err)
+			}
+			for _, v := range []int8{-1, 1, wienerTapsMin[0], wienerTapsMax[0]} {
+				u.Wiener[pass][0] = v
+				if err := unitErrPlane(t, u, pl); !errors.Is(err, ErrRestorationUnit) {
+					t.Errorf("plane %d pass %d tap 0 = %d: %v", pl, pass, v, err)
+				}
+			}
+			u.Wiener[pass][0] = 0
+			u.Wiener[pass][1], u.Wiener[pass][2] = 3, -4
+			if err := unitErrPlane(t, u, pl); err != nil {
+				t.Errorf("plane %d other taps: %v", pl, err)
+			}
+		}
+	}
+	for pass := 0; pass < 2; pass++ {
+		u := LRUnit{Type: header.RestoreWiener}
+		u.Wiener[pass][0] = 7
+		if err := unitErrPlane(t, u, 0); err != nil {
+			t.Errorf("luma tap 0 = 7: %v", err)
+		}
+	}
+	// A self guided set with r0 = 0 (10 to 13) has a first weight of 0, any plane.
+	for pl := 0; pl < 3; pl++ {
+		for set := 0; set < 16; set++ {
+			for _, w := range []int8{0, 1, -1} {
+				u := LRUnit{Type: header.RestoreSgrproj, SgrSet: uint8(set), SgrXqd: [2]int8{w, 5}}
+				err := unitErrPlane(t, u, pl)
+				if wantErr := SgrParams[set][0] == 0 && w != 0; wantErr != (err != nil) {
+					t.Errorf("plane %d set %d first weight %d: %v", pl, set, w, err)
+				}
+			}
+		}
+	}
+	for set := 0; set < 16; set++ {
+		if want := set >= 10 && set <= 13; want != (SgrParams[set][0] == 0) {
+			t.Errorf("set %d: r0 = %d", set, SgrParams[set][0])
+		}
+	}
 }
 
 func TestCheckUnitContents(t *testing.T) {
@@ -385,10 +472,18 @@ func FuzzPipeline(f *testing.F) {
 		w := [2][3]int8{{int8(int(data[6])%16 - 5), int8(int(data[7])%32 - 23), int8(int(data[8])%128 - 17)}, {3, -7, 12}}
 		for p := range in.LR {
 			for i := range in.LR[p].Units {
+				wp, x := w, xqd
+				if p > 0 {
+					// Tap 0 of a chroma Wiener filter is always 0 (5.11.58).
+					wp[0][0], wp[1][0] = 0, 0
+				}
+				if SgrParams[set][0] == 0 {
+					x[0] = 0 // the first weight is 0 when r0 is 0 (5.11.58)
+				}
 				if p == 2 {
-					in.LR[p].Units[i] = LRUnit{Type: header.RestoreSgrproj, SgrSet: set, SgrXqd: xqd}
+					in.LR[p].Units[i] = LRUnit{Type: header.RestoreSgrproj, SgrSet: set, SgrXqd: x}
 				} else {
-					in.LR[p].Units[i] = LRUnit{Type: header.RestoreWiener, Wiener: w}
+					in.LR[p].Units[i] = LRUnit{Type: header.RestoreWiener, Wiener: wp}
 				}
 			}
 		}

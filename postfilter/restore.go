@@ -41,15 +41,23 @@ func checkRestorationUnits(fh *header.FrameHeader, f Format, in *Info) error {
 		}
 		lp := &in.LR[pl]
 		w, _ := PlaneDims(fh, f, pl)
-		if lp.UnitCols < 1 || lp.UnitRows < 1 || lp.UnitRows > len(lp.Units)/lp.UnitCols {
-			return fmt.Errorf("%w: plane %d has %dx%d units in a table of %d", ErrRestorationUnit, pl, lp.UnitCols, lp.UnitRows, len(lp.Units))
+		if lp.UnitCols < 1 || lp.UnitRows < 1 {
+			return fmt.Errorf("%w: plane %d has %dx%d units", ErrRestorationUnit, pl, lp.UnitCols, lp.UnitRows)
 		}
-		// The last unit of a row runs to the plane edge.
+		// The last unit of a row runs to the plane edge. UnitCols-1 is compared
+		// with w/UnitSize first so that the product below is at most w and cannot
+		// wrap a 32-bit int.
+		if lp.UnitCols-1 > w/lp.UnitSize {
+			return fmt.Errorf("%w: plane %d last unit starts past the plane edge (%d columns of %d)", ErrRestorationUnit, pl, lp.UnitCols, lp.UnitSize)
+		}
 		if last := w - (lp.UnitCols-1)*lp.UnitSize; last < 1 || last > looprestoration.WienerMaxWidth {
 			return fmt.Errorf("%w: plane %d last unit is %d samples wide", ErrRestorationUnit, pl, last)
 		}
+		if lp.UnitRows > len(lp.Units)/lp.UnitCols {
+			return fmt.Errorf("%w: plane %d has %dx%d units in a table of %d", ErrRestorationUnit, pl, lp.UnitCols, lp.UnitRows, len(lp.Units))
+		}
 		for i := range lp.Units[:lp.UnitRows*lp.UnitCols] {
-			if err := checkUnitContents(&lp.Units[i]); err != nil {
+			if err := checkUnitContents(&lp.Units[i], pl); err != nil {
 				return fmt.Errorf("%w: plane %d unit %d: %v", ErrRestorationUnit, pl, i, err)
 			}
 		}
@@ -69,8 +77,10 @@ var (
 // checkUnitContents refuses a unit whose type is not RESTORE_NONE,
 // RESTORE_WIENER or RESTORE_SGRPROJ (the mapped LrType) or whose coefficients
 // for that type are outside the ranges the bitstream can code; the kernels
-// index tables with them and would panic.
-func checkUnitContents(u *LRUnit) error {
+// index tables with them and would panic. It also refuses what read_lr_unit
+// (5.11.58) never produces: tap 0 of a chroma Wiener filter is always 0, and
+// the first weight is 0 for a self guided set whose r0 is 0 (sets 10 to 13).
+func checkUnitContents(u *LRUnit, plane int) error {
 	switch u.Type {
 	case header.RestoreNone:
 	case header.RestoreWiener:
@@ -80,10 +90,16 @@ func checkUnitContents(u *LRUnit) error {
 					return fmt.Errorf("wiener tap [%d][%d] is %d, outside %d..%d", pass, j, v, wienerTapsMin[j], wienerTapsMax[j])
 				}
 			}
+			if plane > 0 && u.Wiener[pass][0] != 0 {
+				return fmt.Errorf("chroma wiener tap [%d][0] is %d, not 0", pass, u.Wiener[pass][0])
+			}
 		}
 	case header.RestoreSgrproj:
 		if int(u.SgrSet) >= len(SgrParams) {
 			return fmt.Errorf("self guided set %d", u.SgrSet)
+		}
+		if SgrParams[u.SgrSet][0] == 0 && u.SgrXqd[0] != 0 {
+			return fmt.Errorf("self guided set %d has r0 = 0 and a first weight of %d, not 0", u.SgrSet, u.SgrXqd[0])
 		}
 		for i, v := range u.SgrXqd {
 			if v < sgrXqdMin[i] || v > sgrXqdMax[i] {
