@@ -145,6 +145,33 @@ func TestPipelineRefusesRestorationUnitSize(t *testing.T) {
 	}
 }
 
+func TestCheckRestorationUnits(t *testing.T) {
+	f := Format{NumPlanes: 3, SubX: 1, SubY: 1, BitDepth: 8}
+	check := func(uses bool, typ uint8, size int) error {
+		fh, in := lrSetup(64, 48, f, [3]int{64, 32, 32}, [3]uint8{header.RestoreNone, header.RestoreNone, header.RestoreNone})
+		fh.Lr.UsesLr = uses
+		fh.Lr.Type[1] = typ
+		in.LR[1].UnitSize = size
+		return checkRestorationUnits(fh, f, in)
+	}
+	for _, size := range []int{1, 32, 256} {
+		if err := check(true, header.RestoreWiener, size); err != nil {
+			t.Errorf("size %d: %v", size, err)
+		}
+	}
+	for _, size := range []int{-1, 0, 257} {
+		if err := check(true, header.RestoreSgrproj, size); !errors.Is(err, ErrRestorationUnit) {
+			t.Errorf("size %d: %v", size, err)
+		}
+		if err := check(false, header.RestoreSgrproj, size); err != nil {
+			t.Errorf("size %d with loop restoration off: %v", size, err)
+		}
+		if err := check(true, header.RestoreNone, size); err != nil {
+			t.Errorf("size %d of an unrestored plane: %v", size, err)
+		}
+	}
+}
+
 func TestPipelineRefusals(t *testing.T) {
 	var p Pipeline
 	seq, fh, in, curr := pipelineFrame(false)
