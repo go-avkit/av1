@@ -127,6 +127,24 @@ func TestPipelineGrainOnACopy(t *testing.T) {
 	}
 }
 
+func TestPipelineRefusesRestorationUnitSize(t *testing.T) {
+	for _, size := range []int{0, -1, 257, 512} {
+		seq, fh, in, curr := pipelineFrame(false)
+		fh.Lr.UsesLr = true
+		fh.Lr.Type[0] = header.RestoreWiener
+		in.LR[0].UnitSize = size
+		var p Pipeline
+		if _, err := p.Run(seq, fh, in, curr, nil); !errors.Is(err, ErrRestorationUnit) {
+			t.Errorf("unit size %d: %v", size, err)
+		}
+		// A plane that is not restored carries no constraint.
+		fh.Lr.Type[0] = header.RestoreNone
+		if _, err := p.Run(seq, fh, in, curr, nil); errors.Is(err, ErrRestorationUnit) {
+			t.Errorf("unit size %d of an unrestored plane: %v", size, err)
+		}
+	}
+}
+
 func TestPipelineRefusals(t *testing.T) {
 	var p Pipeline
 	seq, fh, in, curr := pipelineFrame(false)

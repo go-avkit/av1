@@ -29,6 +29,15 @@ type Observer func(Stage, *[3]Plane)
 // with its mode info.
 var ErrFrameSize = errors.New("postfilter: frame size does not match the mode info")
 
+// ErrRestorationUnit is returned for a frame whose loop restoration unit size
+// is outside 1..RestorationTileSizeMax (5.9.20), which no frame header can
+// declare and the looprestoration kernels cannot filter.
+var ErrRestorationUnit = errors.New("postfilter: loop restoration unit size outside 1..256")
+
+// RestorationTileSizeMax is RESTORATION_TILESIZE_MAX (3), the largest
+// restoration unit size lr_params can declare.
+const RestorationTileSizeMax = 256
+
 // Pipeline runs decode_frame_wrapup's post-processing (7.4 steps 1 to 5) and
 // film grain synthesis (7.18.3). It keeps its buffers between frames: once it
 // has seen the largest frame, Run does not allocate.
@@ -87,6 +96,9 @@ func (p *Pipeline) Run(seq *header.SequenceHeader, fh *header.FrameHeader, in *I
 		if c.Stride < w || len(c.Pix) < (h-1)*c.Stride+w {
 			return Result{}, fmt.Errorf("%w: plane %d", ErrFrameSize, pl)
 		}
+	}
+	if err := checkRestorationUnits(fh, f, in); err != nil {
+		return Result{}, err
 	}
 	if fh.LF.Level[0] != 0 || fh.LF.Level[1] != 0 {
 		Deblock(fh, f, in, curr)

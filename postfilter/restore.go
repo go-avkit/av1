@@ -1,6 +1,8 @@
 package postfilter
 
 import (
+	"fmt"
+
 	"github.com/go-avkit/av1/header"
 	"github.com/go-videodsp/kernels/looprestoration"
 )
@@ -22,11 +24,23 @@ type Restorer struct {
 	scratch []int32  // self guided a and b arrays
 }
 
-func growI32(s []int32, n int) []int32 {
-	if cap(s) < n {
-		return make([]int32, n)
+// checkRestorationUnits refuses a restoration unit size outside
+// 1..RestorationTileSizeMax for a plane that is restored. The last unit of a
+// row or column is at most 1.5 times the size (5.9.20, 7.17), which is the
+// 384 samples the kernels accept; a larger size would panic in them.
+func checkRestorationUnits(fh *header.FrameHeader, f Format, in *Info) error {
+	if !fh.Lr.UsesLr {
+		return nil
 	}
-	return s[:n]
+	for pl := 0; pl < f.NumPlanes; pl++ {
+		if fh.Lr.Type[pl] == header.RestoreNone {
+			continue
+		}
+		if s := in.LR[pl].UnitSize; s < 1 || s > RestorationTileSizeMax {
+			return fmt.Errorf("%w: plane %d has %d", ErrRestorationUnit, pl, s)
+		}
+	}
+	return nil
 }
 
 // lrBlock is the state shared by the sample fetches of one block (7.17.1).
@@ -87,6 +101,10 @@ func (b *lrBlock) window(win []uint16, x, y, w, h int) {
 // copy of upCdef. The spec's loop over 4x4 blocks is run over blocks that are
 // one stripe high and one restoration unit wide, which the note in 7.17.1
 // states gives the same output.
+//
+// Precondition: the unit size of every restored plane is in
+// 1..RestorationTileSizeMax; Pipeline.Run checks it and returns
+// ErrRestorationUnit, Restore itself panics (in the kernels) otherwise.
 func (r *Restorer) Restore(fh *header.FrameHeader, f Format, in *Info, upCurr, upCdef, lr *[3]Plane) {
 	for plane := 0; plane < f.NumPlanes; plane++ {
 		w, h := PlaneDims(fh, f, plane)
