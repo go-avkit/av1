@@ -172,6 +172,31 @@ func TestCheckRestorationUnits(t *testing.T) {
 	}
 }
 
+func TestCheckRestorationUnitTable(t *testing.T) {
+	f := Format{NumPlanes: 1, BitDepth: 8}
+	mk := func(w, size, cols, rows, n int) error {
+		fh, in := lrSetup(w, 48, f, [3]int{size, size, size}, [3]uint8{header.RestoreWiener})
+		lp := &in.LR[0]
+		lp.UnitCols, lp.UnitRows, lp.Units = cols, rows, make([]LRUnit, n)
+		return checkRestorationUnits(fh, f, in)
+	}
+	if err := mk(512, 256, 2, 1, 2); err != nil {
+		t.Errorf("valid: %v", err)
+	}
+	for name, err := range map[string]error{
+		"wide last unit": mk(512, 256, 1, 1, 1),
+		"no rows":        mk(512, 256, 2, 0, 2),
+		"no columns":     mk(512, 256, 0, 1, 2),
+		"short table":    mk(512, 256, 2, 1, 1),
+		"nil table":      mk(512, 256, 2, 1, 0),
+		"unit past edge": mk(100, 64, 3, 1, 3),
+	} {
+		if !errors.Is(err, ErrRestorationUnit) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}
+
 func TestPipelineRefusals(t *testing.T) {
 	var p Pipeline
 	seq, fh, in, curr := pipelineFrame(false)

@@ -39,6 +39,15 @@ func checkRestorationUnits(fh *header.FrameHeader, f Format, in *Info) error {
 		if s := in.LR[pl].UnitSize; s < 1 || s > RestorationTileSizeMax {
 			return fmt.Errorf("%w: plane %d has %d", ErrRestorationUnit, pl, s)
 		}
+		lp := &in.LR[pl]
+		w, _ := PlaneDims(fh, f, pl)
+		if lp.UnitCols < 1 || lp.UnitRows < 1 || len(lp.Units) < lp.UnitRows*lp.UnitCols {
+			return fmt.Errorf("%w: plane %d has %dx%d units in a table of %d", ErrRestorationUnit, pl, lp.UnitCols, lp.UnitRows, len(lp.Units))
+		}
+		// The last unit of a row runs to the plane edge.
+		if last := w - (lp.UnitCols-1)*lp.UnitSize; last < 1 || last > looprestoration.WienerMaxWidth {
+			return fmt.Errorf("%w: plane %d last unit is %d samples wide", ErrRestorationUnit, pl, last)
+		}
 	}
 	return nil
 }
