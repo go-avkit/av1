@@ -24,9 +24,9 @@ type Restorer struct {
 	scratch []int32  // self guided a and b arrays
 }
 
-// checkRestorationUnits refuses a restoration unit size outside
-// other than 32, 64, 128 or 256 (5.9.20) for a plane that is restored. The last unit of a
-// row or column is at most 1.5 times the size (5.9.20, 7.17), which is the
+// checkRestorationUnits refuses a restoration unit size
+// other than 32, 64, 128 or 256 (5.9.20) for a plane that is restored. The
+// last unit of a row or column is at most 1.5 times the size (5.9.20, 7.17), which is the
 // 384 samples the kernels accept; a larger size would panic in them.
 func checkRestorationUnits(fh *header.FrameHeader, f Format, in *Info) error {
 	if !fh.Lr.UsesLr {
