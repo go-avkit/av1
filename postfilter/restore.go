@@ -48,6 +48,50 @@ func checkRestorationUnits(fh *header.FrameHeader, f Format, in *Info) error {
 		if last := w - (lp.UnitCols-1)*lp.UnitSize; last < 1 || last > looprestoration.WienerMaxWidth {
 			return fmt.Errorf("%w: plane %d last unit is %d samples wide", ErrRestorationUnit, pl, last)
 		}
+		for i := range lp.Units[:lp.UnitRows*lp.UnitCols] {
+			if err := checkUnitContents(&lp.Units[i]); err != nil {
+				return fmt.Errorf("%w: plane %d unit %d: %v", ErrRestorationUnit, pl, i, err)
+			}
+		}
+	}
+	return nil
+}
+
+// Ranges of the unit coefficients (5.11.58): Wiener_Taps_Min/Max and
+// Sgrproj_Xqd_Min/Max; the self guided set takes SGRPROJ_PARAMS_BITS = 4 bits.
+var (
+	wienerTapsMin = [3]int8{-5, -23, -17}
+	wienerTapsMax = [3]int8{10, 8, 46}
+	sgrXqdMin     = [2]int8{-96, -32}
+	sgrXqdMax     = [2]int8{31, 95}
+)
+
+// checkUnitContents refuses a unit whose type is not RESTORE_NONE,
+// RESTORE_WIENER or RESTORE_SGRPROJ (the mapped LrType) or whose coefficients
+// for that type are outside the ranges the bitstream can code; the kernels
+// index tables with them and would panic.
+func checkUnitContents(u *LRUnit) error {
+	switch u.Type {
+	case header.RestoreNone:
+	case header.RestoreWiener:
+		for pass := range u.Wiener {
+			for j, v := range u.Wiener[pass] {
+				if v < wienerTapsMin[j] || v > wienerTapsMax[j] {
+					return fmt.Errorf("wiener tap [%d][%d] is %d, outside %d..%d", pass, j, v, wienerTapsMin[j], wienerTapsMax[j])
+				}
+			}
+		}
+	case header.RestoreSgrproj:
+		if int(u.SgrSet) >= len(SgrParams) {
+			return fmt.Errorf("self guided set %d", u.SgrSet)
+		}
+		for i, v := range u.SgrXqd {
+			if v < sgrXqdMin[i] || v > sgrXqdMax[i] {
+				return fmt.Errorf("self guided weight %d is %d, outside %d..%d", i, v, sgrXqdMin[i], sgrXqdMax[i])
+			}
+		}
+	default:
+		return fmt.Errorf("unit type %d", u.Type)
 	}
 	return nil
 }

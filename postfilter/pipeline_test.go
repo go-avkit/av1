@@ -135,6 +135,12 @@ func TestPipelineRefusesRestorationUnitSize(t *testing.T) {
 		fh.Lr.Type[0] = header.RestoreWiener
 		in.LR[0].UnitSize = size
 		var p Pipeline
+		// A missing refusal must fail an assertion, not crash the run.
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("unit size %d: panic %v", size, r)
+			}
+		}()
 		if _, err := p.Run(seq, fh, in, curr, nil); !errors.Is(err, ErrRestorationUnit) {
 			t.Errorf("unit size %d: %v", size, err)
 		}
@@ -196,6 +202,110 @@ func TestCheckRestorationUnitTable(t *testing.T) {
 		if !errors.Is(err, ErrRestorationUnit) {
 			t.Errorf("%s: %v", name, err)
 		}
+	}
+}
+
+// unitErr runs checkRestorationUnits on a 64x48 one-plane frame whose single
+// unit is u; a panic is reported as a failure of the assertion, not a crash.
+func unitErr(t *testing.T, u LRUnit) (err error) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("unit %+v: panic %v", u, r)
+		}
+	}()
+	f := Format{NumPlanes: 1, BitDepth: 8}
+	fh, in := lrSetup(64, 48, f, [3]int{64, 64, 64}, [3]uint8{header.RestoreSwitchable})
+	in.LR[0].Units = []LRUnit{u}
+	in.LR[0].UnitCols, in.LR[0].UnitRows = 1, 1
+	return checkRestorationUnits(fh, f, in)
+}
+
+func TestCheckUnitContents(t *testing.T) {
+	ok := func(name string, u LRUnit) {
+		t.Helper()
+		if err := unitErr(t, u); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	bad := func(name string, u LRUnit) {
+		t.Helper()
+		if err := unitErr(t, u); !errors.Is(err, ErrRestorationUnit) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	ok("none", LRUnit{Type: header.RestoreNone})
+	bad("switchable", LRUnit{Type: header.RestoreSwitchable})
+	bad("type 4", LRUnit{Type: 4})
+	// A type that does not use a field puts no constraint on it.
+	ok("none with junk", LRUnit{Type: header.RestoreNone, SgrSet: 200, SgrXqd: [2]int8{100, 100}})
+
+	lo, hi := wienerTapsMin, wienerTapsMax
+	for j := 0; j < 3; j++ {
+		for pass := 0; pass < 2; pass++ {
+			for _, c := range []struct {
+				v  int8
+				ok bool
+			}{{lo[j], true}, {hi[j], true}, {lo[j] - 1, false}, {hi[j] + 1, false}} {
+				u := LRUnit{Type: header.RestoreWiener}
+				u.Wiener[pass][j] = c.v
+				if c.ok {
+					ok("wiener", u)
+				} else {
+					bad("wiener", u)
+				}
+			}
+		}
+	}
+	for set := 0; set < 18; set++ {
+		u := LRUnit{Type: header.RestoreSgrproj, SgrSet: uint8(set)}
+		if set < 16 {
+			ok("sgr set", u)
+		} else {
+			bad("sgr set", u)
+		}
+	}
+	bad("sgr set 255", LRUnit{Type: header.RestoreSgrproj, SgrSet: 255})
+	for i := 0; i < 2; i++ {
+		for _, c := range []struct {
+			v  int8
+			ok bool
+		}{{sgrXqdMin[i], true}, {sgrXqdMax[i], true}, {sgrXqdMin[i] - 1, false}, {sgrXqdMax[i] + 1, false}} {
+			u := LRUnit{Type: header.RestoreSgrproj}
+			u.SgrXqd[i] = c.v
+			if c.ok {
+				ok("sgr xqd", u)
+			} else {
+				bad("sgr xqd", u)
+			}
+		}
+	}
+}
+
+// A unit past the first of the table is checked too, and Run refuses it before
+// the kernels see it.
+func TestPipelineRefusesUnitContents(t *testing.T) {
+	for name, u := range map[string]LRUnit{
+		"set":    {Type: header.RestoreSgrproj, SgrSet: 200},
+		"xqd":    {Type: header.RestoreSgrproj, SgrXqd: [2]int8{100, 100}},
+		"wiener": {Type: header.RestoreWiener, Wiener: [2][3]int8{{0, 0, 100}}},
+		"type":   {Type: header.RestoreSwitchable},
+	} {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%s: panic %v", name, r)
+				}
+			}()
+			seq, fh, in, curr := pipelineFrame(false)
+			fh.Lr.UsesLr = true
+			fh.Lr.Type[0] = header.RestoreWiener
+			in.LR[0].Units[len(in.LR[0].Units)-1] = u
+			var p Pipeline
+			if _, err := p.Run(seq, fh, in, curr, nil); !errors.Is(err, ErrRestorationUnit) {
+				t.Errorf("%s: %v", name, err)
+			}
+		}()
 	}
 }
 
