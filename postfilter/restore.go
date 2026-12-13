@@ -25,7 +25,7 @@ type Restorer struct {
 }
 
 // checkRestorationUnits refuses a restoration unit size outside
-// 1..RestorationTileSizeMax for a plane that is restored. The last unit of a
+// other than 32, 64, 128 or 256 (5.9.20) for a plane that is restored. The last unit of a
 // row or column is at most 1.5 times the size (5.9.20, 7.17), which is the
 // 384 samples the kernels accept; a larger size would panic in them.
 func checkRestorationUnits(fh *header.FrameHeader, f Format, in *Info) error {
@@ -36,12 +36,12 @@ func checkRestorationUnits(fh *header.FrameHeader, f Format, in *Info) error {
 		if fh.Lr.Type[pl] == header.RestoreNone {
 			continue
 		}
-		if s := in.LR[pl].UnitSize; s < 1 || s > RestorationTileSizeMax {
+		if s := in.LR[pl].UnitSize; s != 32 && s != 64 && s != 128 && s != RestorationTileSizeMax {
 			return fmt.Errorf("%w: plane %d has %d", ErrRestorationUnit, pl, s)
 		}
 		lp := &in.LR[pl]
 		w, _ := PlaneDims(fh, f, pl)
-		if lp.UnitCols < 1 || lp.UnitRows < 1 || len(lp.Units) < lp.UnitRows*lp.UnitCols {
+		if lp.UnitCols < 1 || lp.UnitRows < 1 || lp.UnitRows > len(lp.Units)/lp.UnitCols {
 			return fmt.Errorf("%w: plane %d has %dx%d units in a table of %d", ErrRestorationUnit, pl, lp.UnitCols, lp.UnitRows, len(lp.Units))
 		}
 		// The last unit of a row runs to the plane edge.
@@ -112,7 +112,7 @@ func (b *lrBlock) window(win []uint16, x, y, w, h int) {
 // states gives the same output.
 //
 // Precondition: the unit size of every restored plane is in
-// 1..RestorationTileSizeMax; Pipeline.Run checks it and returns
+// 32, 64, 128 or 256 and its unit table covers the plane; Pipeline.Run checks it and returns
 // ErrRestorationUnit, Restore itself panics (in the kernels) otherwise.
 func (r *Restorer) Restore(fh *header.FrameHeader, f Format, in *Info, upCurr, upCdef, lr *[3]Plane) {
 	for plane := 0; plane < f.NumPlanes; plane++ {

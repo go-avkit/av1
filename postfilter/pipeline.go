@@ -30,9 +30,10 @@ type Observer func(Stage, *[3]Plane)
 var ErrFrameSize = errors.New("postfilter: frame size does not match the mode info")
 
 // ErrRestorationUnit is returned for a frame whose loop restoration unit size
-// is outside 1..RestorationTileSizeMax (5.9.20), which no frame header can
-// declare and the looprestoration kernels cannot filter.
-var ErrRestorationUnit = errors.New("postfilter: loop restoration unit size outside 1..256")
+// is not 32, 64, 128 or 256 (5.9.20), or whose unit table does not cover the
+// plane; no frame header can declare either and the looprestoration kernels
+// cannot filter them.
+var ErrRestorationUnit = errors.New("postfilter: invalid loop restoration units (size must be 32, 64, 128 or 256)")
 
 // RestorationTileSizeMax is RESTORATION_TILESIZE_MAX (3), the largest
 // restoration unit size lr_params can declare.

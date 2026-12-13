@@ -128,7 +128,7 @@ func TestPipelineGrainOnACopy(t *testing.T) {
 }
 
 func TestPipelineRefusesRestorationUnitSize(t *testing.T) {
-	for _, size := range []int{0, -1, 257, 512} {
+	for _, size := range []int{0, -1, 31, 48, 257, 512} {
 		seq, fh, in, curr := pipelineFrame(false)
 		fh.Lr.UsesLr = true
 		fh.Lr.Type[0] = header.RestoreWiener
@@ -154,12 +154,12 @@ func TestCheckRestorationUnits(t *testing.T) {
 		in.LR[1].UnitSize = size
 		return checkRestorationUnits(fh, f, in)
 	}
-	for _, size := range []int{1, 32, 256} {
+	for _, size := range []int{32, 64, 128, 256} {
 		if err := check(true, header.RestoreWiener, size); err != nil {
 			t.Errorf("size %d: %v", size, err)
 		}
 	}
-	for _, size := range []int{-1, 0, 257} {
+	for _, size := range []int{-1, 0, 1, 31, 48, 257, 512} {
 		if err := check(true, header.RestoreSgrproj, size); !errors.Is(err, ErrRestorationUnit) {
 			t.Errorf("size %d: %v", size, err)
 		}
@@ -189,6 +189,7 @@ func TestCheckRestorationUnitTable(t *testing.T) {
 		"no columns":     mk(512, 256, 0, 1, 2),
 		"short table":    mk(512, 256, 2, 1, 1),
 		"nil table":      mk(512, 256, 2, 1, 0),
+		"rows overflow":  mk(512, 256, 2, 1<<62, 0),
 		"unit past edge": mk(100, 64, 3, 1, 3),
 	} {
 		if !errors.Is(err, ErrRestorationUnit) {
