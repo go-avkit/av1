@@ -255,8 +255,61 @@ func TestCheckRestorationUnitColumnsDoNotWrap(t *testing.T) {
 		fh, in := lrSetup(64, 48, f, [3]int{c.size, c.size, c.size}, [3]uint8{header.RestoreWiener})
 		in.LR[0].UnitCols = c.cols
 		err := checkRestorationUnits(fh, f, in)
-		if !errors.Is(err, ErrRestorationUnit) || !strings.Contains(err.Error(), "last unit") {
+		// The table here is empty, so the table-size guard would refuse the
+		// frame too; it runs after the two width guards on purpose (it divides
+		// by the column count they bound). The test therefore asserts that the
+		// refusal is a width one: either width guard may fire (both say "last
+		// unit"), the table guard may not.
+		if !errors.Is(err, ErrRestorationUnit) || !strings.Contains(err.Error(), "last unit") || strings.Contains(err.Error(), "in a table of") {
 			t.Errorf("size %d, %d columns: %v", c.size, c.cols, err)
+		}
+	}
+}
+
+// derivedXqd1 is the second self guided weight of set when read_lr_unit
+// (5.11.58) does not read it: r1 = 0 (sets 14 and 15) gives
+// Clip3(-32, 95, 128 - first); any other set takes the coded value coded.
+func derivedXqd1(set int, first, coded int8) int8 {
+	if SgrParams[set][2] != 0 {
+		return coded
+	}
+	return int8(min(max(128-int(first), -32), 95))
+}
+
+// A self guided set with r1 = 0 (14 and 15) has a derived second weight, in
+// every plane, for every first weight in range; any other value is refused.
+func TestCheckUnitContentsDerivedSecondWeight(t *testing.T) {
+	for set := 0; set < 16; set++ {
+		if want := set >= 14; want != (SgrParams[set][2] == 0) {
+			t.Errorf("set %d: r1 = %d", set, SgrParams[set][2])
+		}
+	}
+	for pl := 0; pl < 3; pl++ {
+		for _, set := range []int{14, 15} {
+			for _, first := range []int8{sgrXqdMin[0], -1, 0, 1, 31} {
+				u := LRUnit{Type: header.RestoreSgrproj, SgrSet: uint8(set), SgrXqd: [2]int8{first, 95}}
+				if err := unitErrPlane(t, u, pl); err != nil {
+					t.Errorf("plane %d set %d first %d derived: %v", pl, set, first, err)
+				}
+				for _, v := range []int8{sgrXqdMin[1], -1, 0, 5, 94} {
+					u.SgrXqd[1] = v
+					if err := unitErrPlane(t, u, pl); !errors.Is(err, ErrRestorationUnit) {
+						t.Errorf("plane %d set %d first %d second %d: %v", pl, set, first, v, err)
+					}
+				}
+			}
+		}
+		// A set with r1 != 0 reads its second weight: any value in range stands.
+		for _, v := range []int8{-32, 0, 94, 95} {
+			u := LRUnit{Type: header.RestoreSgrproj, SgrSet: 0, SgrXqd: [2]int8{3, v}}
+			if err := unitErrPlane(t, u, pl); err != nil {
+				t.Errorf("plane %d set 0 second %d: %v", pl, v, err)
+			}
+		}
+	}
+	for first := int(sgrXqdMin[0]); first <= int(sgrXqdMax[0]); first++ {
+		if got := derivedXqd1(14, int8(first), 0); got != 95 {
+			t.Errorf("first %d: derived %d, want 95", first, got)
 		}
 	}
 }
@@ -293,7 +346,7 @@ func TestCheckUnitContentsBitstreamExact(t *testing.T) {
 	for pl := 0; pl < 3; pl++ {
 		for set := 0; set < 16; set++ {
 			for _, w := range []int8{0, 1, -1} {
-				u := LRUnit{Type: header.RestoreSgrproj, SgrSet: uint8(set), SgrXqd: [2]int8{w, 5}}
+				u := LRUnit{Type: header.RestoreSgrproj, SgrSet: uint8(set), SgrXqd: [2]int8{w, derivedXqd1(set, w, 5)}}
 				err := unitErrPlane(t, u, pl)
 				if wantErr := SgrParams[set][0] == 0 && w != 0; wantErr != (err != nil) {
 					t.Errorf("plane %d set %d first weight %d: %v", pl, set, w, err)
@@ -347,6 +400,7 @@ func TestCheckUnitContents(t *testing.T) {
 	for set := 0; set < 18; set++ {
 		u := LRUnit{Type: header.RestoreSgrproj, SgrSet: uint8(set)}
 		if set < 16 {
+			u.SgrXqd[1] = derivedXqd1(set, 0, 0)
 			ok("sgr set", u)
 		} else {
 			bad("sgr set", u)
@@ -479,6 +533,9 @@ func FuzzPipeline(f *testing.F) {
 				}
 				if SgrParams[set][0] == 0 {
 					x[0] = 0 // the first weight is 0 when r0 is 0 (5.11.58)
+				}
+				if SgrParams[set][2] == 0 {
+					x[1] = derivedXqd1(int(set), x[0], 0)
 				}
 				if p == 2 {
 					in.LR[p].Units[i] = LRUnit{Type: header.RestoreSgrproj, SgrSet: set, SgrXqd: x}

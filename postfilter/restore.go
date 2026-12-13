@@ -79,7 +79,9 @@ var (
 // for that type are outside the ranges the bitstream can code; the kernels
 // index tables with them and would panic. It also refuses what read_lr_unit
 // (5.11.58) never produces: tap 0 of a chroma Wiener filter is always 0, and
-// the first weight is 0 for a self guided set whose r0 is 0 (sets 10 to 13).
+// the first weight is 0 for a self guided set whose r0 is 0 (sets 10 to 13),
+// and the second weight is the derived clip3(-32, 95, 128 - first) when r1 is
+// 0 (sets 14 and 15).
 func checkUnitContents(u *LRUnit, plane int) error {
 	switch u.Type {
 	case header.RestoreNone:
@@ -104,6 +106,13 @@ func checkUnitContents(u *LRUnit, plane int) error {
 		for i, v := range u.SgrXqd {
 			if v < sgrXqdMin[i] || v > sgrXqdMax[i] {
 				return fmt.Errorf("self guided weight %d is %d, outside %d..%d", i, v, sgrXqdMin[i], sgrXqdMax[i])
+			}
+		}
+		if SgrParams[u.SgrSet][2] == 0 {
+			// r1 = 0: the second weight is derived, not read (5.11.58).
+			want := min(max((1<<sgrprojPrjBits)-int(u.SgrXqd[0]), int(sgrXqdMin[1])), int(sgrXqdMax[1]))
+			if int(u.SgrXqd[1]) != want {
+				return fmt.Errorf("self guided set %d has r1 = 0 and a second weight of %d, not the derived %d", u.SgrSet, u.SgrXqd[1], want)
 			}
 		}
 	default:
