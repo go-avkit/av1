@@ -4,6 +4,8 @@
 // oracle for any faster kernel: it is plain int64 arithmetic, never wrapping.
 package recon
 
+import "github.com/go-videodsp/kernels/itx"
+
 // Transform sizes (spec TX_*), in the spec's numbering.
 const (
 	TX4X4 = iota
@@ -524,7 +526,35 @@ func (x *tx) run(k kind, n int) {
 // entries of Residual, before the flips of 7.12.3. The caller guarantees
 // that dq is within the Dequant range (see Dequant); the result is then
 // exact for every input, including non-conforming streams.
+//
+// Blocks of at most 16x16 at 8 or 10 bits (not lossless) run on the
+// go-videodsp/kernels AVX2 or NEON transforms, which equal the spec
+// transcription below for every dq in the Dequant range; every other call, and
+// every call the kernels refuse, takes the portable path.
 func Inverse2D(res, dq []int32, txSz, txType int, lossless bool, bitDepth int) {
+	if useKernels && !lossless && TxWidthLog2[txSz] <= 4 && TxHeightLog2[txSz] <= 4 &&
+		kernelInverse2D(res, dq, TxWidthLog2[txSz], TxHeightLog2[txSz],
+			itx.AV1Kind(rowKind[txType]), itx.AV1Kind(colKind[txType]),
+			int(TransformRowShift[txSz]), bitDepth) {
+		return
+	}
+	inverse2DPortable(res, dq, txSz, txType, lossless, bitDepth)
+}
+
+// useKernels is the test toggle between the kernels and the portable path.
+var useKernels = true
+
+// kernelInverse2D is the kernels' entry point, a variable so a test can count
+// the calls that reach it.
+var kernelInverse2D = itx.AV1Inverse2D
+
+// kernelKinds pins the numbering the kernels' AV1Kind shares with kind.
+var _ = [1]struct{}{}[kDCT-kind(itx.AV1DCT)]
+var _ = [1]struct{}{}[kADST-kind(itx.AV1ADST)]
+var _ = [1]struct{}{}[kIdent-kind(itx.AV1Identity)]
+
+// inverse2DPortable is the literal transcription of 7.13.3, the oracle.
+func inverse2DPortable(res, dq []int32, txSz, txType int, lossless bool, bitDepth int) {
 	log2W, log2H := TxWidthLog2[txSz], TxHeightLog2[txSz]
 	w, h := 1<<log2W, 1<<log2H
 	tw, th := min(w, 32), min(h, 32)

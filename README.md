@@ -157,7 +157,9 @@ loop restoration do not allocate once warm; `block.NewFrame` still allocates per
 frame (pooling is not done yet). `FuzzDecode` decodes a live key frame, then
 mutated inter temporal units. When one temporal unit shows several frames, the
 pictures are copied out of the pipeline buffers, so they stay valid until the
-next call to `Decode`. The code is scalar; SIMD kernels follow (issue 6).
+next call to `Decode`. The loop filters and the inverse transforms up to 16x16 (8 and 10 bits) run on the
+go-videodsp/kernels AVX2 and NEON kernels; the rest is scalar and the
+remaining SIMD kernels follow (issue 6).
 
 ## Limits, layers and conformance streams
 
