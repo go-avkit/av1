@@ -70,20 +70,43 @@ func BlockInter(pred, inter []int32, ref *RefPlane, x, y, stepX, stepY, w, h, fi
 	if useInterKernels && stepX == 1<<ScaleSubpelBits && stepY == 1<<ScaleSubpelBits &&
 		w <= 128 && h <= 128 && bitDepth >= 8 && bitDepth <= 12 && kernelWidthOK(w) {
 		x0, y0 := (x>>ScaleSubpelBits)-3, (y>>ScaleSubpelBits)-3
-		if x0 >= 0 && y0 >= 0 && x0+w+6 <= ref.LastX && y0+h+6 <= ref.LastY &&
-			(y0+h+6)*ref.Stride+x0+w+7 <= len(ref.Pix) && len(pred) >= w*h &&
-			len(inter) >= ((h+7)*w+1)/2 {
+		need := ((h+7)*w + 1) / 2 // int32 cells of the kernel's int16 scratch
+		if len(pred) >= w*h && len(inter) >= need {
+			fh := &subpelFilters16[narrowFilter(filtH, w)][(x>>6)&SubpelMask]
+			fv := &subpelFilters16[narrowFilter(filtV, h)][(y>>6)&SubpelMask]
 			// The int32 scratch holds twice as many int16 values.
-			scratch := unsafe.Slice((*int16)(unsafe.Pointer(&inter[0])), len(inter)*2)
-			kernelInter(pred, w, h, ref.Pix[y0*ref.Stride+x0:], ref.Stride,
-				&subpelFilters16[narrowFilter(filtH, w)][(x>>6)&SubpelMask],
-				&subpelFilters16[narrowFilter(filtV, h)][(y>>6)&SubpelMask],
-				round0, round1, bitDepth, scratch)
-			return
+			scratch := unsafe.Slice((*int16)(unsafe.Pointer(&inter[0])), need*2)
+			if x0 >= 0 && y0 >= 0 && x0+w+6 <= ref.LastX && y0+h+6 <= ref.LastY &&
+				(y0+h+6)*ref.Stride+x0+w+7 <= len(ref.Pix) {
+				kernelInter(pred, w, h, ref.Pix[y0*ref.Stride+x0:], ref.Stride, fh, fv, round0, round1, bitDepth, scratch)
+				return
+			}
+			// An edge block: the footprint is copied with the edge replicated
+			// (7.11.3.4's clamps) into the rest of the scratch, then filtered
+			// as an interior one.
+			pn := (h + 7) * (w + 7)
+			if len(inter) >= need+(pn+1)/2 {
+				patch := unsafe.Slice((*uint16)(unsafe.Pointer(&inter[need])), pn)
+				for r := 0; r < h+7; r++ {
+					row := ref.Pix[clip3i(0, ref.LastY, y0+r)*ref.Stride:]
+					out := patch[r*(w+7) : r*(w+7)+w+7]
+					for c := range out {
+						out[c] = row[clip3i(0, ref.LastX, x0+c)]
+					}
+				}
+				kernelInter(pred, w, h, patch, w+7, fh, fv, round0, round1, bitDepth, scratch)
+				return
+			}
 		}
 	}
 	blockInterPortable(pred, inter, ref, x, y, stepX, stepY, w, h, filtH, filtV, round0, round1)
 }
+
+// kernelWidthOK reports whether mc.AV1Inter runs a SIMD routine for a block w
+// samples wide on this machine. For any other width the kernels fall back to a
+// scalar loop that allocates, so the caller keeps the allocation-free portable
+// loops instead.
+func kernelWidthOK(w int) bool { return mc.AV1InterFast(w) }
 
 // useInterKernels is the test toggle between the kernels and the portable path.
 var useInterKernels = true
@@ -204,21 +227,85 @@ func SetupShear(wp *[6]int32) (valid bool, alpha, beta, gamma, delta int32) {
 	return true, alpha, beta, gamma, delta
 }
 
+// useWarpKernels is the test toggle between the kernels and the portable path.
+var useWarpKernels = true
+
+// warpHook, when set by a test, is called once per kernel call. It is a plain
+// func() so the kernel is called directly and the patch stays on the stack.
+var warpHook func()
+
+// warpFilters16 is WarpedFilters as the kernels take it (taps fit 16 bits).
+var warpFilters16 = func() *mc.AV1WarpFilters {
+	var t [193][8]int16
+	for i := range WarpedFilters {
+		for j, v := range WarpedFilters[i] {
+			t[i][j] = int16(v)
+		}
+	}
+	return mc.NewAV1WarpFilters(&t)
+}()
+
+// warpFootprint is the side of the reference square one 8x8 section reads.
+const warpFootprint = 15
+
 // BlockWarp is the block warp process (7.11.3.5) for the 8x8 section at (i8, j8)
 // of a block of w by h samples at (x, y) in a plane subsampled by subX, subY.
-// pred has stride w.
-func BlockWarp(pred []int32, ref *RefPlane, wp *[6]int32, x, y, i8, j8, w, h, subX, subY int, round0, round1 uint) {
+// pred has stride w. Samples of ref are below 1<<bitDepth.
+//
+// A section with a valid shear runs on the go-videodsp/kernels warp routine
+// (AVX2, NEON, or its scalar loops), which equals blockWarpPortable; the 15 by
+// 15 footprint is read in place when it lies inside the reference and from a
+// clamped copy otherwise. An invalid shear takes the portable loops.
+func BlockWarp(pred []int32, ref *RefPlane, wp *[6]int32, x, y, i8, j8, w, h, subX, subY int, round0, round1 uint, bitDepth int) {
+	if !useWarpKernels || bitDepth < 8 || bitDepth > 12 {
+		blockWarpPortable(pred, ref, wp, x, y, i8, j8, w, h, subX, subY, round0, round1)
+		return
+	}
+	valid, alpha, beta, gamma, delta := SetupShear(wp)
+	nc, nr := min(8, w-j8*8), min(8, h-i8*8)
+	if !valid || nc < 1 || nr < 1 || round0 > 30 || round1 > 30 || len(pred) < (i8*8+nr-1)*w+j8*8+nc {
+		blockWarpPortable(pred, ref, wp, x, y, i8, j8, w, h, subX, subY, round0, round1)
+		return
+	}
+	ix4, iy4, sx4, sy4 := warpPosition(wp, x, y, i8, j8, subX, subY)
+	x0, y0 := ix4-7, iy4-7
+	src, ss := ref.Pix, ref.Stride
+	if x0 >= 0 && y0 >= 0 && x0+warpFootprint-1 <= ref.LastX && y0+warpFootprint-1 <= ref.LastY &&
+		(y0+warpFootprint-1)*ref.Stride+x0+warpFootprint <= len(ref.Pix) {
+		src = ref.Pix[y0*ss+x0:]
+	} else {
+		var patch [warpFootprint * warpFootprint]uint16
+		for r := 0; r < warpFootprint; r++ {
+			for c := 0; c < warpFootprint; c++ {
+				patch[r*warpFootprint+c] = uint16(ref.at(y0+r, x0+c))
+			}
+		}
+		src, ss = patch[:], warpFootprint
+	}
+	if warpHook != nil {
+		warpHook()
+	}
+	mc.AV1WarpBlock(pred[i8*8*w+j8*8:], w, nc, nr, src, ss, warpFilters16,
+		sx4, sy4, int(alpha), int(beta), int(gamma), int(delta), round0, round1, bitDepth)
+}
+
+// warpPosition is the position step of 7.11.3.5: the integer and the 1/65536
+// parts of the warped centre of the section.
+func warpPosition(wp *[6]int32, x, y, i8, j8, subX, subY int) (ix4, iy4, sx4, sy4 int) {
 	srcX := int64((x + j8*8 + 4) << uint(subX))
 	srcY := int64((y + i8*8 + 4) << uint(subY))
 	dstX := int64(wp[2])*srcX + int64(wp[3])*srcY + int64(wp[0])
 	dstY := int64(wp[4])*srcX + int64(wp[5])*srcY + int64(wp[1])
-	_, alpha, beta, gamma, delta := SetupShear(wp)
 	x4 := dstX >> uint(subX)
 	y4 := dstY >> uint(subY)
-	ix4 := int(x4 >> WarpedModelPrecBits)
-	sx4 := int(x4 & (1<<WarpedModelPrecBits - 1))
-	iy4 := int(y4 >> WarpedModelPrecBits)
-	sy4 := int(y4 & (1<<WarpedModelPrecBits - 1))
+	return int(x4 >> WarpedModelPrecBits), int(y4 >> WarpedModelPrecBits),
+		int(x4 & (1<<WarpedModelPrecBits - 1)), int(y4 & (1<<WarpedModelPrecBits - 1))
+}
+
+// blockWarpPortable is the literal transcription of 7.11.3.5, the oracle.
+func blockWarpPortable(pred []int32, ref *RefPlane, wp *[6]int32, x, y, i8, j8, w, h, subX, subY int, round0, round1 uint) {
+	_, alpha, beta, gamma, delta := SetupShear(wp)
+	ix4, iy4, sx4, sy4 := warpPosition(wp, x, y, i8, j8, subX, subY)
 	var inter [15][8]int32
 	for i1 := -7; i1 < 8; i1++ {
 		for i2 := -4; i2 < 4; i2++ {

@@ -185,7 +185,7 @@ func (t *tile) predictInter(plane, x, y, w, h, candRow, candCol int) {
 			}
 			for i8 := 0; i8 <= (h-1)>>3; i8++ {
 				for j8 := 0; j8 <= (w-1)>>3; j8++ {
-					recon.BlockWarp(pred, &ref, wp, x, y, i8, j8, w, h, subX, subY, r0, r1)
+					recon.BlockWarp(pred, &ref, wp, x, y, i8, j8, w, h, subX, subY, r0, r1, t.bitDepth)
 				}
 			}
 		} else {

@@ -73,8 +73,55 @@ func TestBlockInterKernelsEqualPortable(t *testing.T) {
 	}
 }
 
-// Blocks whose footprint touches the edge, scaled blocks and the disabled
-// toggle never reach the kernels, and still answer like the portable loops.
+// Edge blocks (the footprint outside the reference, in every direction and
+// corner, far out and straddling) take the clamped copy, reach the kernels for
+// their widths with the scratch BlockInter documents, and equal the portable
+// loops.
+func TestBlockInterEdgeBlocks(t *testing.T) {
+	r := rand.New(rand.NewSource(21))
+	calls := countInter(t)
+	for _, bd := range []int{8, 10, 12} {
+		round0, round1 := uint(3), uint(11)
+		if bd == 12 {
+			round0, round1 = 5, 9
+		}
+		const pw, ph = 100, 90
+		ref := interTestPlane(r, pw, ph, bd)
+		// A padded plane: the stride is larger than the width read.
+		padded := interTestPlane(r, pw+13, ph, bd)
+		padded.LastX = pw - 1
+		for _, rp := range []*RefPlane{&ref, &padded} {
+			for _, w := range []int{2, 4, 8, 16, 32, 64, 128} {
+				for _, h := range []int{2, 4, 8, 16, 64, 128} {
+					for it := 0; it < 12; it++ {
+						x := (r.Intn(pw+80)-40)<<ScaleSubpelBits + r.Intn(1<<ScaleSubpelBits)
+						y := (r.Intn(ph+80)-40)<<ScaleSubpelBits + r.Intn(1<<ScaleSubpelBits)
+						fx, fy := r.Intn(5), r.Intn(5)
+						want := make([]int32, w*h)
+						got := make([]int32, w*h)
+						buf := make([]int32, InterBufLen(w, h))
+						blockInterPortable(want, buf, rp, x, y, 1024, 1024, w, h, fx, fy, round0, round1)
+						before := *calls
+						BlockInter(got, buf, rp, x, y, 1024, 1024, w, h, fx, fy, round0, round1, bd)
+						x0, y0 := (x>>ScaleSubpelBits)-3, (y>>ScaleSubpelBits)-3
+						edge := !(x0 >= 0 && y0 >= 0 && x0+w+6 <= rp.LastX && y0+h+6 <= rp.LastY)
+						if reached := *calls == before+1; reached != kernelWidthOK(w) {
+							t.Fatalf("bd=%d %dx%d edge=%v at %d,%d: reached the kernels = %v, want %v", bd, w, h, edge, x, y, reached, kernelWidthOK(w))
+						}
+						for i := range want {
+							if got[i] != want[i] {
+								t.Fatalf("bd=%d %dx%d pos %d,%d: pred[%d]=%d, portable %d", bd, w, h, x, y, i, got[i], want[i])
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+// Scaled blocks and the disabled toggle never reach the kernels, and edge
+// blocks do; every one answers like the portable loops.
 func TestBlockInterRouting(t *testing.T) {
 	r := rand.New(rand.NewSource(9))
 	calls := countInter(t)
@@ -86,10 +133,11 @@ func TestBlockInterRouting(t *testing.T) {
 		reach        bool
 	}{
 		{"interior", 20 << 10, 20 << 10, 1024, 1024, false, true},
-		{"left edge", 2 << 10, 20 << 10, 1024, 1024, false, false},
-		{"top edge", 20 << 10, 2 << 10, 1024, 1024, false, false},
-		{"right edge", 77 << 10, 20 << 10, 1024, 1024, false, false},
-		{"bottom edge", 20 << 10, 77 << 10, 1024, 1024, false, false},
+		{"left edge", 2 << 10, 20 << 10, 1024, 1024, false, true},
+		{"top edge", 20 << 10, 2 << 10, 1024, 1024, false, true},
+		{"right edge", 77 << 10, 20 << 10, 1024, 1024, false, true},
+		{"bottom edge", 20 << 10, 77 << 10, 1024, 1024, false, true},
+		{"far outside", -60 << 10, 200 << 10, 1024, 1024, false, true},
 		{"just inside right", 76 << 10, 20 << 10, 1024, 1024, false, true},
 		{"just inside bottom", 20 << 10, 76 << 10, 1024, 1024, false, true},
 		{"scaled x", 20 << 10, 20 << 10, 1536, 1024, false, false},
@@ -125,11 +173,13 @@ func TestBlockInterAllocFree(t *testing.T) {
 	for _, w := range []int{2, 4, 8, 16, 32} {
 		pred := make([]int32, w*8)
 		buf := make([]int32, InterBufLen(w, 8))
-		n := testing.AllocsPerRun(20, func() {
-			BlockInter(pred, buf, &ref, 40<<10+300, 40<<10+700, 1024, 1024, w, 8, 0, 2, 3, 11, 10)
-		})
-		if n != 0 {
-			t.Fatalf("w=%d: %v allocations per call, want 0", w, n)
+		for _, pos := range [][2]int{{40<<10 + 300, 40<<10 + 700}, {-2<<10 + 300, 295<<10 + 5}} {
+			n := testing.AllocsPerRun(20, func() {
+				BlockInter(pred, buf, &ref, pos[0], pos[1], 1024, 1024, w, 8, 0, 2, 3, 11, 10)
+			})
+			if n != 0 {
+				t.Fatalf("w=%d at %v: %v allocations per call, want 0", w, pos, n)
+			}
 		}
 	}
 }
