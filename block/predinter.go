@@ -191,7 +191,7 @@ func (t *tile) predictInter(plane, x, y, w, h, candRow, candCol int) {
 		} else {
 			sx, sy, stx, sty := t.scaleMv(plane, refFrame, x, y, cand.mvs[refList])
 			recon.BlockInter(pred, s.inter[:], &ref, sx, sy, stx, sty, w, h,
-				int(cand.interp[1]), int(cand.interp[0]), r0, r1)
+				int(cand.interp[1]), int(cand.interp[0]), r0, r1, t.bitDepth)
 		}
 	}
 	dst := t.f.planes[plane][y*t.f.pstride[plane]+x:]
@@ -338,7 +338,7 @@ func (t *tile) predictOverlap(plane int, cand *miInfo, x4, y4, predW, predH, pas
 	sx, sy, stx, sty := t.scaleMv(plane, refFrame, predX, predY, cand.mvs[0])
 	ref := t.refPlane(refFrame, plane)
 	obmc := s.obmc[:predW*predH]
-	recon.BlockInter(obmc, s.inter[:], &ref, sx, sy, stx, sty, predW, predH, int(cand.interp[1]), int(cand.interp[0]), r0, r1)
+	recon.BlockInter(obmc, s.inter[:], &ref, sx, sy, stx, sty, predW, predH, int(cand.interp[1]), int(cand.interp[0]), r0, r1, t.bitDepth)
 	maxV := int32(1)<<uint(t.bitDepth) - 1
 	for i, v := range obmc {
 		obmc[i] = min(max(v, 0), maxV)
