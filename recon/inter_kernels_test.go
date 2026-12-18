@@ -22,12 +22,17 @@ func interTestPlane(r *rand.Rand, w, h, bd int) RefPlane {
 	return RefPlane{Pix: pix, Stride: w, LastX: w - 1, LastY: h - 1}
 }
 
+// lastInterSS is the source stride of the latest counted kernel call: the
+// reference's own for a block read in place, w+7 for an edge block's copy.
+var lastInterSS int
+
 // countInter swaps the kernels' entry point for a counting one.
 func countInter(t *testing.T) *int {
 	n := new(int)
 	old := kernelInter
 	kernelInter = func(dst []int32, w, h int, src []uint16, ss int, fh, fv *[8]int16, r0, r1 uint, bd int, scratch []int16) {
 		*n++
+		lastInterSS = ss
 		old(dst, w, h, src, ss, fh, fv, r0, r1, bd, scratch)
 	}
 	t.Cleanup(func() { kernelInter = old })
@@ -107,6 +112,11 @@ func TestBlockInterEdgeBlocks(t *testing.T) {
 						edge := !(x0 >= 0 && y0 >= 0 && x0+w+6 <= rp.LastX && y0+h+6 <= rp.LastY)
 						if reached := *calls == before+1; reached != kernelWidthOK(w) {
 							t.Fatalf("bd=%d %dx%d edge=%v at %d,%d: reached the kernels = %v, want %v", bd, w, h, edge, x, y, reached, kernelWidthOK(w))
+						}
+						if *calls == before+1 {
+							if direct := lastInterSS == rp.Stride; direct == edge {
+								t.Fatalf("bd=%d %dx%d at %d,%d: edge=%v but the kernel read in place = %v", bd, w, h, x, y, edge, direct)
+							}
 						}
 						for i := range want {
 							if got[i] != want[i] {
