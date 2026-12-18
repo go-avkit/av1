@@ -68,7 +68,7 @@ func InterBufLen(w, h int) int { return (2*h + 16) * w }
 // refuse, takes the portable loops.
 func BlockInter(pred, inter []int32, ref *RefPlane, x, y, stepX, stepY, w, h, filtH, filtV int, round0, round1 uint, bitDepth int) {
 	if useInterKernels && stepX == 1<<ScaleSubpelBits && stepY == 1<<ScaleSubpelBits &&
-		w <= 128 && h <= 128 && bitDepth >= 8 && bitDepth <= 12 {
+		w <= 128 && h <= 128 && bitDepth >= 8 && bitDepth <= 12 && kernelWidthOK(w) {
 		x0, y0 := (x>>ScaleSubpelBits)-3, (y>>ScaleSubpelBits)-3
 		if x0 >= 0 && y0 >= 0 && x0+w+6 <= ref.LastX && y0+h+6 <= ref.LastY &&
 			(y0+h+6)*ref.Stride+x0+w+7 <= len(ref.Pix) && len(pred) >= w*h &&

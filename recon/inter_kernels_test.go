@@ -59,8 +59,8 @@ func TestBlockInterKernelsEqualPortable(t *testing.T) {
 					blockInterPortable(want, buf, &ref, x, y, 1024, 1024, w, h, fx, fy, round0, round1)
 					before := *calls
 					BlockInter(got, buf, &ref, x, y, 1024, 1024, w, h, fx, fy, round0, round1, bd)
-					if *calls != before+1 {
-						t.Fatalf("bd=%d %dx%d: interior unscaled block did not reach the kernels", bd, w, h)
+					if reached := *calls == before+1; reached != kernelWidthOK(w) {
+						t.Fatalf("bd=%d %dx%d: reached the kernels = %v, want %v", bd, w, h, reached, kernelWidthOK(w))
 					}
 					for i := range want {
 						if got[i] != want[i] {
@@ -105,13 +105,31 @@ func TestBlockInterRouting(t *testing.T) {
 		before := *calls
 		BlockInter(got, buf, &ref, tc.x, tc.y, tc.sx, tc.sy, w, h, 0, 2, 3, 11, 10)
 		useInterKernels = true
-		if reached := *calls == before+1; reached != tc.reach {
+		if reached := *calls == before+1; reached != (tc.reach && kernelWidthOK(w)) {
 			t.Fatalf("%s: reached the kernels = %v, want %v", tc.name, reached, tc.reach)
 		}
 		for i := range want {
 			if got[i] != want[i] {
 				t.Fatalf("%s: pred[%d]=%d, portable %d", tc.name, i, got[i], want[i])
 			}
+		}
+	}
+}
+
+// BlockInter never allocates, whichever path a width takes: the kernels' own
+// scalar fallback allocates, so the widths without a SIMD routine must stay on
+// the portable loops.
+func TestBlockInterAllocFree(t *testing.T) {
+	r := rand.New(rand.NewSource(11))
+	ref := interTestPlane(r, 320, 300, 10)
+	for _, w := range []int{2, 4, 8, 16, 32} {
+		pred := make([]int32, w*8)
+		buf := make([]int32, InterBufLen(w, 8))
+		n := testing.AllocsPerRun(20, func() {
+			BlockInter(pred, buf, &ref, 40<<10+300, 40<<10+700, 1024, 1024, w, 8, 0, 2, 3, 11, 10)
+		})
+		if n != 0 {
+			t.Fatalf("w=%d: %v allocations per call, want 0", w, n)
 		}
 	}
 }
