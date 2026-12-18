@@ -1,6 +1,11 @@
 package recon
 
-import "math/bits"
+import (
+	"math/bits"
+	"unsafe"
+
+	"github.com/go-videodsp/kernels/mc"
+)
 
 // Constants of the inter prediction processes (section 3 of the AV1 spec).
 const (
@@ -55,7 +60,52 @@ func InterBufLen(w, h int) int { return (2*h + 16) * w }
 // block position in the reference in 1/1024 samples, stepX and stepY the sample
 // step. filtH and filtV are InterpFilters[..][1] and [..][0]. pred receives h
 // rows of w samples (stride w); inter is scratch of at least InterBufLen(w, h).
-func BlockInter(pred, inter []int32, ref *RefPlane, x, y, stepX, stepY, w, h, filtH, filtV int, round0, round1 uint) {
+//
+// An unscaled block whose whole 8-tap footprint lies inside the reference (the
+// common case: no edge replication) runs on the go-videodsp/kernels AVX2 or
+// NEON two-pass filter, which equals the loops of blockInterPortable for
+// samples below 1<<bitDepth; every other block, and every call the kernels
+// refuse, takes the portable loops.
+func BlockInter(pred, inter []int32, ref *RefPlane, x, y, stepX, stepY, w, h, filtH, filtV int, round0, round1 uint, bitDepth int) {
+	if useInterKernels && stepX == 1<<ScaleSubpelBits && stepY == 1<<ScaleSubpelBits &&
+		w <= 128 && h <= 128 && bitDepth >= 8 && bitDepth <= 12 {
+		x0, y0 := (x>>ScaleSubpelBits)-3, (y>>ScaleSubpelBits)-3
+		if x0 >= 0 && y0 >= 0 && x0+w+6 <= ref.LastX && y0+h+6 <= ref.LastY &&
+			(y0+h+6)*ref.Stride+x0+w+7 <= len(ref.Pix) && len(pred) >= w*h &&
+			len(inter) >= ((h+7)*w+1)/2 {
+			// The int32 scratch holds twice as many int16 values.
+			scratch := unsafe.Slice((*int16)(unsafe.Pointer(&inter[0])), len(inter)*2)
+			kernelInter(pred, w, h, ref.Pix[y0*ref.Stride+x0:], ref.Stride,
+				&subpelFilters16[narrowFilter(filtH, w)][(x>>6)&SubpelMask],
+				&subpelFilters16[narrowFilter(filtV, h)][(y>>6)&SubpelMask],
+				round0, round1, bitDepth, scratch)
+			return
+		}
+	}
+	blockInterPortable(pred, inter, ref, x, y, stepX, stepY, w, h, filtH, filtV, round0, round1)
+}
+
+// useInterKernels is the test toggle between the kernels and the portable path.
+var useInterKernels = true
+
+// kernelInter is the kernels' entry point, a variable so a test can count the
+// calls that reach it.
+var kernelInter = mc.AV1Inter
+
+// subpelFilters16 is SubpelFilters as the kernels take it (taps fit 16 bits).
+var subpelFilters16 = func() (t [6][16][8]int16) {
+	for i := range SubpelFilters {
+		for j := range SubpelFilters[i] {
+			for k, v := range SubpelFilters[i][j] {
+				t[i][j][k] = int16(v)
+			}
+		}
+	}
+	return t
+}()
+
+// blockInterPortable is the literal transcription of 7.11.3.4, the oracle.
+func blockInterPortable(pred, inter []int32, ref *RefPlane, x, y, stepX, stepY, w, h, filtH, filtV int, round0, round1 uint) {
 	ih := (((h-1)*stepY + (1 << ScaleSubpelBits) - 1) >> ScaleSubpelBits) + 8
 	fh := &SubpelFilters[narrowFilter(filtH, w)]
 	fv := &SubpelFilters[narrowFilter(filtV, h)]
