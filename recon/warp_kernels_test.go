@@ -38,6 +38,14 @@ func validWarpParams(r *rand.Rand, shear int) [6]int32 {
 func TestBlockWarpKernelsEqualPortable(t *testing.T) {
 	r := rand.New(rand.NewSource(31))
 	calls := countWarp(t)
+	patches := 0
+	warpPatchHook = func() { patches++ }
+	t.Cleanup(func() { warpPatchHook = nil })
+	defer func() {
+		if patches == 0 || patches >= *calls {
+			t.Errorf("%d of %d sections took the edge copy: both paths must run", patches, *calls)
+		}
+	}()
 	for _, bd := range []int{8, 10, 12} {
 		const pw, ph = 120, 100
 		ref := interTestPlane(r, pw, ph, bd)
