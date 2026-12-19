@@ -157,10 +157,14 @@ loop restoration do not allocate once warm; `block.NewFrame` still allocates per
 frame (pooling is not done yet). `FuzzDecode` decodes a live key frame, then
 mutated inter temporal units. When one temporal unit shows several frames, the
 pictures are copied out of the pipeline buffers, so they stay valid until the
-next call to `Decode`. CDEF, loop restoration, the inverse transforms up to 16x16 (8 and 10 bits),
-inter prediction (blocks of any size, edges included) and the block warp
-run on the go-videodsp/kernels AVX2 and NEON kernels; the rest is scalar and
-the remaining SIMD kernels follow (issue 6).
+next call to `Decode`. The deblocking edge filter (7.14.6, 4 lines at a time,
+with a scalar fallback for a window that leaves the plane), the CDEF direction
+search and filter, loop restoration, the inverse transforms up to 16x16 (8 and
+10 bits), inter prediction (blocks of any size, edges included) and the block
+warp run on the go-videodsp/kernels AVX2 and NEON kernels, bit-exact with the
+specification code that stays in the tree as the test oracle; the rest is
+scalar and the remaining SIMD kernels follow (issue 6). `go test -short`
+skips the 15 s intra edge oracle test.
 
 ## Limits, layers and conformance streams
 

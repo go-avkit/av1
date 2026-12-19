@@ -77,8 +77,16 @@ func cdefBlock(fh *header.FrameHeader, f Format, in *Info, src, dst *[3]Plane, r
 	cdefFilter(f, in, src, dst, 2, r, c, priStr, secStr, damping, dir)
 }
 
-// cdefDirection is the CDEF direction process (7.15.2).
+// cdefDirection is the CDEF direction process (7.15.2), run by the kernels
+// module (AVX2 or NEON where available); cdefDirectionRef is the spec
+// algorithm it must equal.
 func cdefDirection(f Format, in *Info, p *Plane, r, c int) (yDir, variance int) {
+	return cdef.Direction(p.Pix, (r<<2)*p.Stride+(c<<2), p.Stride, f.BitDepth)
+}
+
+// cdefDirectionRef is the CDEF direction process (7.15.2) written out as in
+// the specification; it is the oracle of the routed cdefDirection.
+func cdefDirectionRef(f Format, in *Info, p *Plane, r, c int) (yDir, variance int) {
 	var cost [8]int
 	var partial [8][15]int
 	x0, y0 := c<<2, r<<2
