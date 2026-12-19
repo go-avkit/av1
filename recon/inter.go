@@ -53,7 +53,7 @@ func narrowFilter(f, size int) int {
 
 // InterBufLen is the length of the intermediate buffer BlockInter needs for a
 // block of at most w by h samples predicted with a vertical step of at most
-// 2048 (twice the reference scale): (2h+8) rows of w samples.
+// 2048 (twice the reference scale): (2h+16) rows of w samples.
 func InterBufLen(w, h int) int { return (2*h + 16) * w }
 
 // BlockInter is the block inter prediction process (7.11.3.4). x and y give the
@@ -234,6 +234,10 @@ var useWarpKernels = true
 // func() so the kernel is called directly and the patch stays on the stack.
 var warpHook func()
 
+// warpPatchHook, when set by a test, is called once per section read from the
+// clamped copy (the edge path); the others are read in place.
+var warpPatchHook func()
+
 // warpFilters16 is WarpedFilters as the kernels take it (taps fit 16 bits).
 var warpFilters16 = func() *mc.AV1WarpFilters {
 	var t [193][8]int16
@@ -281,6 +285,9 @@ func BlockWarp(pred []int32, ref *RefPlane, wp *[6]int32, x, y, i8, j8, w, h, su
 			}
 		}
 		src, ss = patch[:], warpFootprint
+		if warpPatchHook != nil {
+			warpPatchHook()
+		}
 	}
 	if warpHook != nil {
 		warpHook()
