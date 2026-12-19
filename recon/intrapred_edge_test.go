@@ -9,6 +9,9 @@ import (
 // block, at 8, 10 and 12 bits, on 16-bit and on 8-bit planes: the cases
 // TestPredictIntraAgainstOracle does not draw.
 func TestPredictIntraFrameEdgeAgainstOracle(t *testing.T) {
+	if testing.Short() {
+		t.Skip("20000 random blocks, about 15 s: skipped with -short")
+	}
 	rng := rand.New(rand.NewSource(77))
 	const W, H = 320, 320
 	for it := 0; it < 20000; it++ {
