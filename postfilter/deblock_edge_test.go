@@ -125,6 +125,27 @@ func TestFilterEdgeFallsBackOnShortPlane(t *testing.T) {
 	filterEdge(p, 8, 8, 6, 0, 4, 20, 1, 1, 0, 16)
 }
 
+// TestFilterEdgeTakesTheKernel proves the routing: a fitting window reaches
+// the kernels call exactly once, a window that does not fit never does.
+func TestFilterEdgeTakesTheKernel(t *testing.T) {
+	calls := 0
+	old := edgeKernel
+	edgeKernel = func(pix []uint16, off, stride int, vertical bool, size int, chroma bool, lines int, limit, blimit, thresh, bitDepth int) {
+		calls++
+		old(pix, off, stride, vertical, size, chroma, lines, limit, blimit, thresh, bitDepth)
+	}
+	defer func() { edgeKernel = old }()
+	p := edgePlane(rand.New(rand.NewSource(5)), 8, 0)
+	filterEdge(p, 8, 24, 24, 0, 8, 30, 1, 1, 0, 8)
+	if calls != 1 {
+		t.Fatalf("fitting window: %d kernel calls, want 1", calls)
+	}
+	filterEdge(p, 8, 2, 24, 0, 8, 30, 1, 1, 0, 8) // reach 4 > xP: window outside
+	if calls != 1 {
+		t.Fatalf("window outside the plane reached the kernel (%d calls)", calls)
+	}
+}
+
 // TestFilterEdgeAllocs holds the routed edge filter free of allocations.
 func TestFilterEdgeAllocs(t *testing.T) {
 	rng := rand.New(rand.NewSource(3))

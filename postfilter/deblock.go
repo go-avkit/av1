@@ -103,11 +103,15 @@ func loopFilterEdge(fh *header.FrameHeader, f Format, in *Info, p *Plane, plane,
 // is unchanged.
 func filterEdge(p *Plane, bitDepth, xP, yP, plane, limit, blimit, thresh, dx, dy, filterSize int) {
 	if edgeWindowFits(p, xP, yP, dx, filterSize, plane > 0) {
-		lf.AV1Edge(p.Pix, yP*p.Stride+xP, p.Stride, dx == 1, filterSize, plane > 0, 4, limit, blimit, thresh, bitDepth)
+		edgeKernel(p.Pix, yP*p.Stride+xP, p.Stride, dx == 1, filterSize, plane > 0, 4, limit, blimit, thresh, bitDepth)
 		return
 	}
 	filterEdgeRef(p, bitDepth, xP, yP, plane, limit, blimit, thresh, dx, dy, filterSize)
 }
+
+// edgeKernel is the kernels call; a variable only so that a test can count
+// the calls and prove the routed path is the one taken.
+var edgeKernel = lf.AV1Edge
 
 // filterEdgeRef is the line-by-line specification form of filterEdge.
 func filterEdgeRef(p *Plane, bitDepth, xP, yP, plane, limit, blimit, thresh, dx, dy, filterSize int) {
