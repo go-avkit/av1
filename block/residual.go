@@ -370,70 +370,79 @@ func (t *tile) dcSignCtx(plane, x4, y4, w4, h4 int) int {
 	return 0
 }
 
-func abs32(v int32) int {
-	if v < 0 {
-		return int(-v)
-	}
-	return int(v)
+// The levels of the coefficients already decoded in the current transform
+// block are kept in tile.levels, one byte each (at most
+// coeffBaseRange+numBaseLevels+1 = 15 before the Golomb extension), with
+// stride 1<<bwl + levelPad. levelPad zero columns on the right and zero rows
+// below hold every neighbour that falls outside the block, so the context
+// functions read without testing edges.
+const (
+	levelPad = 4 // the farthest neighbour is 4 columns or 4 rows away
+	// levelMapLen holds the largest padded coded area, 36x36 = 1296 bytes
+	// (AdjustedTxSize caps a transform at 32x32). It is a power of two so
+	// that an index masked with levelMapLen-1 needs no bounds check.
+	levelMapLen = 2048
+)
+
+// levelMap is the padded level map of one transform block.
+type levelMap [levelMapLen]uint8
+
+// levelIndex is the index in a levelMap of coefficient position pos.
+func levelIndex(bwl, pos int) int {
+	return (pos + pos>>bwl*levelPad) & (levelMapLen - 1)
 }
 
-// coeffBaseCtx is get_coeff_base_ctx for a non-last coefficient.
-func (t *tile) coeffBaseCtx(txSz, class, pos int) int {
-	adj := AdjustedTxSize[txSz]
-	bwl := TxWidthLog2[adj]
-	width, height := 1<<bwl, TxHeight[adj]
-	row := pos >> bwl
-	col := pos - row<<bwl
-	mag := 0
-	for _, off := range SigRefDiffOffset[class] {
-		rr, cc := row+off[0], col+off[1]
-		if rr >= 0 && cc >= 0 && rr < height && cc < width {
-			mag += min(abs32(t.quant[(rr<<bwl)+cc]), 3)
-		}
-	}
-	ctx := min((mag+1)>>1, 4)
-	if class == txClass2D {
-		if row == 0 && col == 0 {
+// clearLevels zeroes the padded area of a block of 1<<bwl by height.
+func (m *levelMap) clearLevels(bwl, height int) {
+	clear(m[:(1<<bwl+levelPad)*(height+levelPad)])
+}
+
+// at is the level at i, and at3 the same clamped to 3.
+func (m *levelMap) at(i int) int  { return int(m[i&(levelMapLen-1)]) }
+func (m *levelMap) at3(i int) int { return min(m.at(i), 3) }
+
+// coeffBaseCtx is get_coeff_base_ctx for a non-last coefficient. off is
+// Coeff_Base_Ctx_Offset of the block's transform size, bwl the log2 width of
+// its adjusted size. The neighbours are Sig_Ref_Diff_Offset[class].
+func (m *levelMap) coeffBaseCtx(off *[5][5]int, class, bwl, pos int) int {
+	stride := 1<<bwl + levelPad
+	i := levelIndex(bwl, pos)
+	row := uint(pos) >> bwl
+	col := uint(pos) & (1<<bwl - 1)
+	mag := m.at3(i+1) + m.at3(i+stride)
+	var idx uint
+	switch class {
+	case txClass2D:
+		mag += m.at3(i+stride+1) + m.at3(i+2) + m.at3(i+2*stride)
+		if pos == 0 {
 			return 0
 		}
-		return ctx + CoeffBaseCtxOffset[txSz][min(row, 4)][min(col, 4)]
-	}
-	idx := col
-	if class == txClassVert {
+		return min((mag+1)>>1, 4) + off[min(row, 4)][min(col, 4)]
+	case txClassHoriz:
+		mag += m.at3(i+2) + m.at3(i+3) + m.at3(i+4)
+		idx = col
+	default:
+		mag += m.at3(i+2*stride) + m.at3(i+3*stride) + m.at3(i+4*stride)
 		idx = row
 	}
-	return ctx + CoeffBasePosCtxOffset[min(idx, 2)]
+	return min((mag+1)>>1, 4) + CoeffBasePosCtxOffset[min(idx, 2)]
 }
 
-func (t *tile) coeffBaseEobCtx(txSz, c int) int {
-	adj := AdjustedTxSize[txSz]
-	bwl := TxWidthLog2[adj]
-	height := TxHeight[adj]
-	switch {
-	case c == 0:
-		return 0
-	case c <= (height<<bwl)/8:
-		return 1
-	case c <= (height<<bwl)/4:
-		return 2
-	}
-	return 3
-}
-
-func (t *tile) coeffBrCtx(txSz, class, pos int) int {
-	adj := AdjustedTxSize[txSz]
-	bwl := TxWidthLog2[adj]
-	txw, txh := TxWidth[adj], TxHeight[adj]
+// coeffBrCtx is the context of coeff_br (8.3.2). The neighbours are
+// Mag_Ref_Offset_With_Tx_Class[class]; the stored levels are already clamped.
+func (m *levelMap) coeffBrCtx(class, bwl, pos int) int {
+	stride := 1<<bwl + levelPad
+	i := levelIndex(bwl, pos)
 	row := pos >> bwl
-	col := pos - row<<bwl
-	mag := 0
-	for _, off := range MagRefOffsetWithTxClass[class] {
-		rr, cc := row+off[0], col+off[1]
-		if rr >= 0 && cc >= 0 && rr < txh && cc < 1<<bwl {
-			mag += min(int(t.quant[rr*txw+cc]), coeffBaseRange+numBaseLevels+1)
-		}
+	col := pos & (1<<bwl - 1)
+	third := stride + 1
+	switch class {
+	case txClassHoriz:
+		third = 2
+	case txClassVert:
+		third = 2 * stride
 	}
-	mag = min((mag+1)>>1, 6)
+	mag := min((m.at(i+1)+m.at(i+stride)+m.at(i+third)+1)>>1, 6)
 	switch {
 	case pos == 0:
 		return mag
@@ -454,6 +463,21 @@ func (t *tile) coeffBrCtx(txSz, class, pos int) int {
 	return mag + 14
 }
 
+func (t *tile) coeffBaseEobCtx(txSz, c int) int {
+	adj := AdjustedTxSize[txSz]
+	bwl := TxWidthLog2[adj]
+	height := TxHeight[adj]
+	switch {
+	case c == 0:
+		return 0
+	case c <= (height<<bwl)/8:
+		return 1
+	case c <= (height<<bwl)/4:
+		return 2
+	}
+	return 3
+}
+
 // coeffs is coeffs (5.11.39).
 func (t *tile) coeffs(plane, startX, startY, txSz int) error {
 	x4, y4 := startX>>2, startY>>2
@@ -467,7 +491,6 @@ func (t *tile) coeffs(plane, startX, startY, txSz int) error {
 	if txSz == TX_16X64 || txSz == TX_64X16 {
 		segEob = 512
 	}
-	clear(t.quant[:segEob])
 	eob, culLevel, dcCategory := 0, 0, 0
 	planeTxType := DCT_DCT
 	allZero := t.d.Symbol(t.cdf.TxbSkip[txSzCtx][t.allZeroCtx(plane, txSz, x4, y4, w4, h4)][:]) != 0
@@ -520,29 +543,37 @@ func (t *tile) coeffs(plane, startX, startY, txSz int) error {
 		}
 		// eob <= segEob holds by construction: the symbol count of the EobPt
 		// cdf chosen above bounds eob by 2^(N-1) (TestEobBound).
+		// quant is only written here, by the sign pass: positions past eob
+		// must read as zero in reconstruct.
+		clear(t.quant[:segEob])
+		adj := AdjustedTxSize[txSz]
+		bwl := TxWidthLog2[adj]
+		baseOff := &CoeffBaseCtxOffset[txSz]
+		lv := &t.levels
+		lv.clearLevels(bwl, TxHeight[adj])
 		for c := eob - 1; c >= 0; c-- {
 			pos := int(scan[c])
 			var level int
 			if c == eob-1 {
 				level = t.d.Symbol(t.cdf.CoeffBaseEob[txSzCtx][ptype][t.coeffBaseEobCtx(txSz, c)][:]) + 1
 			} else {
-				level = t.d.Symbol(t.cdf.CoeffBase[txSzCtx][ptype][t.coeffBaseCtx(txSz, class, pos)][:])
+				level = t.d.Symbol(t.cdf.CoeffBase[txSzCtx][ptype][lv.coeffBaseCtx(baseOff, class, bwl, pos)][:])
 			}
 			if level > numBaseLevels {
 				for idx := 0; idx < coeffBaseRange/(brCdfSize-1); idx++ {
-					br := t.d.Symbol(t.cdf.CoeffBr[min(txSzCtx, 3)][ptype][t.coeffBrCtx(txSz, class, pos)][:])
+					br := t.d.Symbol(t.cdf.CoeffBr[min(txSzCtx, 3)][ptype][lv.coeffBrCtx(class, bwl, pos)][:])
 					level += br
 					if br < brCdfSize-1 {
 						break
 					}
 				}
 			}
-			t.quant[pos] = int32(level)
+			lv[levelIndex(bwl, pos)] = uint8(level)
 		}
 		for c := 0; c < eob; c++ {
 			pos := int(scan[c])
 			sign := 0
-			q := int(t.quant[pos])
+			q := lv.at(levelIndex(bwl, pos))
 			if q != 0 {
 				if c == 0 {
 					sign = t.d.Symbol(t.cdf.DcSign[ptype][t.dcSignCtx(plane, x4, y4, w4, h4)][:])
