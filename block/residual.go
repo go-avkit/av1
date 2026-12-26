@@ -370,6 +370,15 @@ func (t *tile) dcSignCtx(plane, x4, y4, w4, h4 int) int {
 	return 0
 }
 
+// abs32 is |v|. The decode path reads the levels from the level map, which
+// holds magnitudes; the spec-form context oracle in the tests still calls it.
+func abs32(v int32) int {
+	if v < 0 {
+		return int(-v)
+	}
+	return int(v)
+}
+
 // The levels of the coefficients already decoded in the current transform
 // block are kept in tile.levels, one byte each (at most
 // coeffBaseRange+numBaseLevels+1 = 15 before the Golomb extension), with
@@ -401,31 +410,37 @@ func (m *levelMap) clearLevels(bwl, height int) {
 func (m *levelMap) at(i int) int  { return int(m[i&(levelMapLen-1)]) }
 func (m *levelMap) at3(i int) int { return min(m.at(i), 3) }
 
-// coeffBaseCtx is get_coeff_base_ctx for a non-last coefficient. off is
-// Coeff_Base_Ctx_Offset of the block's transform size, bwl the log2 width of
-// its adjusted size. The neighbours are Sig_Ref_Diff_Offset[class].
-func (m *levelMap) coeffBaseCtx(off *[5][5]int, class, bwl, pos int) int {
+// coeffBaseCtx is get_coeff_base_ctx for a non-last coefficient of the block
+// in t.levels. The neighbours are Sig_Ref_Diff_Offset[class].
+func (t *tile) coeffBaseCtx(txSz, class, pos int) int {
+	adj := AdjustedTxSize[txSz]
+	bwl := TxWidthLog2[adj]
 	stride := 1<<bwl + levelPad
+	m := &t.levels
 	i := levelIndex(bwl, pos)
 	row := uint(pos) >> bwl
 	col := uint(pos) & (1<<bwl - 1)
 	mag := m.at3(i+1) + m.at3(i+stride)
-	var idx uint
 	switch class {
 	case txClass2D:
 		mag += m.at3(i+stride+1) + m.at3(i+2) + m.at3(i+2*stride)
-		if pos == 0 {
-			return 0
-		}
-		return min((mag+1)>>1, 4) + off[min(row, 4)][min(col, 4)]
 	case txClassHoriz:
 		mag += m.at3(i+2) + m.at3(i+3) + m.at3(i+4)
-		idx = col
 	default:
 		mag += m.at3(i+2*stride) + m.at3(i+3*stride) + m.at3(i+4*stride)
+	}
+	ctx := min((mag+1)>>1, 4)
+	if class == txClass2D {
+		if row == 0 && col == 0 {
+			return 0
+		}
+		return ctx + CoeffBaseCtxOffset[txSz][min(row, 4)][min(col, 4)]
+	}
+	idx := col
+	if class == txClassVert {
 		idx = row
 	}
-	return min((mag+1)>>1, 4) + CoeffBasePosCtxOffset[min(idx, 2)]
+	return ctx + CoeffBasePosCtxOffset[min(idx, 2)]
 }
 
 // coeffBrCtx is the context of coeff_br (8.3.2). The neighbours are
@@ -548,7 +563,6 @@ func (t *tile) coeffs(plane, startX, startY, txSz int) error {
 		clear(t.quant[:segEob])
 		adj := AdjustedTxSize[txSz]
 		bwl := TxWidthLog2[adj]
-		baseOff := &CoeffBaseCtxOffset[txSz]
 		lv := &t.levels
 		lv.clearLevels(bwl, TxHeight[adj])
 		for c := eob - 1; c >= 0; c-- {
@@ -557,7 +571,7 @@ func (t *tile) coeffs(plane, startX, startY, txSz int) error {
 			if c == eob-1 {
 				level = t.d.Symbol(t.cdf.CoeffBaseEob[txSzCtx][ptype][t.coeffBaseEobCtx(txSz, c)][:]) + 1
 			} else {
-				level = t.d.Symbol(t.cdf.CoeffBase[txSzCtx][ptype][lv.coeffBaseCtx(baseOff, class, bwl, pos)][:])
+				level = t.d.Symbol(t.cdf.CoeffBase[txSzCtx][ptype][t.coeffBaseCtx(txSz, class, pos)][:])
 			}
 			if level > numBaseLevels {
 				for idx := 0; idx < coeffBaseRange/(brCdfSize-1); idx++ {

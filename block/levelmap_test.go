@@ -8,13 +8,6 @@ import (
 // The spec-form context functions below read the int32 levels of the block with
 // explicit edge tests. They are the oracle of the padded byte map.
 
-func abs32(v int32) int {
-	if v < 0 {
-		return int(-v)
-	}
-	return int(v)
-}
-
 // specCoeffBaseCtx is get_coeff_base_ctx for a non-last coefficient.
 func specCoeffBaseCtx(quant []int32, txSz, class, pos int) int {
 	adj := AdjustedTxSize[txSz]
@@ -86,7 +79,8 @@ func checkLevelContexts(t *testing.T, txSz int, level func(pos int) uint8) {
 	adj := AdjustedTxSize[txSz]
 	bwl, height := TxWidthLog2[adj], TxHeight[adj]
 	n := height << bwl
-	var m levelMap
+	tl := &tile{}
+	m := &tl.levels
 	for i := range m {
 		m[i] = 0xaa
 	}
@@ -99,7 +93,7 @@ func checkLevelContexts(t *testing.T, txSz int, level func(pos int) uint8) {
 	}
 	for class := range 3 {
 		for pos := range n {
-			if got, want := m.coeffBaseCtx(&CoeffBaseCtxOffset[txSz], class, bwl, pos), specCoeffBaseCtx(quant, txSz, class, pos); got != want {
+			if got, want := tl.coeffBaseCtx(txSz, class, pos), specCoeffBaseCtx(quant, txSz, class, pos); got != want {
 				t.Fatalf("base ctx: tx %d class %d pos %d: %d, want %d", txSz, class, pos, got, want)
 			}
 			if got, want := m.coeffBrCtx(class, bwl, pos), specCoeffBrCtx(quant, txSz, class, pos); got != want {
