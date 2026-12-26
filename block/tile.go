@@ -123,6 +123,7 @@ type tile struct {
 
 	b        blk
 	quant    [1024]int32
+	levels   levelMap
 	colorMap [2][64 * 64]uint8
 }
 
