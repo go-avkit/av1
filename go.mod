@@ -4,5 +4,5 @@ go 1.27.5
 
 require (
 	github.com/Eyevinn/mp4ff v0.65.0
-	github.com/go-videodsp/kernels v0.37.0
+	github.com/go-videodsp/kernels v0.39.1
 )
