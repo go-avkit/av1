@@ -171,7 +171,7 @@ skips the 15 s intra edge oracle test.
 Time per decode on an AMD Ryzen 9 7950X, one core (`taskset`), linux/amd64,
 3 copies of each binary, 12 rounds (benchstat, n=12). ClassIntra8,
 ClassInter8 and Class10bit are the benchmarks of `bench_class_test.go`. Each
-row compares one version with the one before it; the two campaigns were run
+row compares one version with the one before it; the campaigns were run
 separately.
 
 | Change | Benchmark | Before | After | Time |
@@ -182,8 +182,11 @@ separately.
 | S2: fixed-size symbol readers | ClassIntra8 | 341.9 ms | 320.8 ms | -6.16 % (p=0.000) |
 | | ClassInter8 | 12.53 ms | 11.99 ms | -4.38 % (p=0.000) |
 | | Class10bit | 28.13 ms | 27.25 ms | -3.12 % (p=0.000) |
+| S3: inlinable equiprobable bit read | ClassIntra8 | 320.0 ms | 314.3 ms | -1.77 % (p=0.000) |
+| | ClassInter8 | 11.96 ms | 11.68 ms | -2.34 % (p=0.000) |
+| | Class10bit | 27.19 ms | 27.04 ms | -0.59 % (p=0.004) |
 
-Allocations per decode did not change in S2. These figures compare this
+Allocations per decode did not change in S2 or S3. These figures compare this
 decoder with its own earlier versions; a comparison with dav1d has not been
 measured. The plan is in issue 6.
 
