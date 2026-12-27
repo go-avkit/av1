@@ -71,7 +71,7 @@ func candidate(r8 uint32, c uint16, min uint32) uint32 {
 // Symbol2 is Symbol for N = 2.
 //
 // Unlike Symbol, the fixed-size readers require cdf[0..N-1] to be
-// non-decreasing: on any other input their result differs from Symbol's.
+// non-decreasing: on any other input their result may differ from Symbol's.
 func (d *Decoder) Symbol2(cdf *[3]uint16) int {
 	sv := uint32(d.dif >> 48)
 	prev := d.rng
