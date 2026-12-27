@@ -121,13 +121,19 @@ func boolRef(d *Decoder) int {
 // TestBitRefillEdges reads only bits, far past the end of short and long
 // buffers, and requires that every case of Refill was met: nothing to do, with
 // an exhausted and with a remaining look-ahead, a load from the buffer and a
-// load that ran into the padding.
+// load that ran into the padding. The first buffer reaches an exact tie,
+// dif == cur<<48, at its 37th bit.
 func TestBitRefillEdges(t *testing.T) {
 	r := rand.New(rand.NewSource(5))
+	tie := []byte{0x24, 0x3d, 0x42, 0x87, 0x17, 0x6f, 0x7f, 0x6a}
 	var idle, empty, loaded, padded int
-	for iter := 0; iter < 400; iter++ {
-		buf := make([]byte, 1+iter%40)
+	for iter := -1; iter < 400; iter++ {
+		buf := tie
+		if iter >= 0 {
+			buf = make([]byte, 1+iter%40)
+		}
 		switch iter % 4 {
+		case -1: // the tie buffer, as is
 		case 0: // all zeros
 		case 1:
 			for i := range buf {
