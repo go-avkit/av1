@@ -59,7 +59,10 @@ func (d *Decoder) Init(tile []byte, disableCDFUpdate bool) error {
 }
 
 // refill loads whole bytes while they fit below the look-ahead; past the end
-// of the tile it fills with ones (inverted padding zeros).
+// of the tile it fills with ones (inverted padding zeros). It is the rare path
+// and is kept out of line.
+//
+//go:noinline
 func (d *Decoder) refill() {
 	for d.cnt <= 40 {
 		if d.pos >= len(d.buf) {
@@ -86,14 +89,23 @@ func (d *Decoder) MaxBits() int { return d.maxBits }
 
 // renorm applies the renormalisation steps for a new range.
 func (d *Decoder) renorm(rng uint32) {
-	n := bits.LeadingZeros16(uint16(rng))
-	d.rng = rng << uint(n)
-	if d.cnt < n {
+	if d.shift(rng) {
 		d.refill()
 	}
-	d.dif <<= uint(n)
+}
+
+// shift applies the renormalisation steps for a new range and reports that the
+// look-ahead ran out: the caller then calls refill. The shift comes before the
+// refill, so cnt may be negative (down to -15) when refill runs: refill then
+// places the missing bytes where the shift would have moved them. The split
+// lets shift be inlined into the fixed-size readers.
+func (d *Decoder) shift(rng uint32) bool {
+	n := bits.LeadingZeros16(uint16(rng))
+	d.rng = rng << uint(n&31)
+	d.dif <<= uint(n & 63)
 	d.cnt -= n
 	d.maxBits -= n
+	return d.cnt < 0
 }
 
 // Symbol decodes one symbol with cdf (read_symbol, 8.2.6). len(cdf) is N+1:

@@ -166,6 +166,27 @@ specification code that stays in the tree as the test oracle; the rest is
 scalar and the remaining SIMD kernels follow (issue 6). `go test -short`
 skips the 15 s intra edge oracle test.
 
+## Performance
+
+Time per decode on an AMD Ryzen 9 7950X, one core (`taskset`), linux/amd64,
+3 copies of each binary, 12 rounds (benchstat, n=12). ClassIntra8,
+ClassInter8 and Class10bit are the benchmarks of `bench_class_test.go`. Each
+row compares one version with the one before it; the two campaigns were run
+separately.
+
+| Change | Benchmark | Before | After | Time |
+|---|---|---|---|---|
+| S1 (v0.13.0): coefficient loop | ClassIntra8 | 372.0 ms | 340.9 ms | -8.36 % (p=0.000) |
+| | ClassInter8 | 13.37 ms | 12.54 ms | -6.19 % (p=0.000) |
+| | Class10bit | 29.19 ms | 28.13 ms | -3.65 % (p=0.000) |
+| S2: fixed-size symbol readers | ClassIntra8 | 341.9 ms | 320.8 ms | -6.16 % (p=0.000) |
+| | ClassInter8 | 12.53 ms | 11.99 ms | -4.38 % (p=0.000) |
+| | Class10bit | 28.13 ms | 27.25 ms | -3.12 % (p=0.000) |
+
+Allocations per decode did not change in S2. These figures compare this
+decoder with its own earlier versions; a comparison with dav1d has not been
+measured. The plan is in issue 6.
+
 ## Limits, layers and conformance streams
 
 `Decoder.Limits` bounds what a stream may make the decoder allocate. The zero

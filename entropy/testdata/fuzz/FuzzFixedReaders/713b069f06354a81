@@ -1,0 +1,3 @@
+go test fuzz v1
+[]byte("8z%A(GB\"a00b90 2B2171AY01A0080000+210207B CC0)9Y\xfd#Xxx10721C100000000")
+int64(71)

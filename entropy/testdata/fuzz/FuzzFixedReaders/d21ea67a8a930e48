@@ -1,0 +1,3 @@
+go test fuzz v1
+[]byte("\xfe\xd7\\I8\xdf]\br\x8bV\x06\xc1\xc94\xda.h\xcal\xb7rԬ\fܧ\xab\xe8؉\xea\xb4!Z2&m7)b2aBZY0\xdf0")
+int64(193)
