@@ -508,7 +508,7 @@ func (t *tile) coeffs(plane, startX, startY, txSz int) error {
 	}
 	eob, culLevel, dcCategory := 0, 0, 0
 	planeTxType := DCT_DCT
-	allZero := t.d.Symbol(t.cdf.TxbSkip[txSzCtx][t.allZeroCtx(plane, txSz, x4, y4, w4, h4)][:]) != 0
+	allZero := t.d.Symbol2(&t.cdf.TxbSkip[txSzCtx][t.allZeroCtx(plane, txSz, x4, y4, w4, h4)]) != 0
 	if allZero {
 		if plane == 0 {
 			t.setTxType(x4, y4, txSz, DCT_DCT)
@@ -547,7 +547,7 @@ func (t *tile) coeffs(plane, startX, startY, txSz int) error {
 			eob = (1 << (eobPt - 2)) + 1
 		}
 		if eobShift := max(-1, eobPt-3); eobShift >= 0 {
-			if t.d.Symbol(t.cdf.EobExtra[txSzCtx][ptype][eobPt-3][:]) != 0 {
+			if t.d.Symbol2(&t.cdf.EobExtra[txSzCtx][ptype][eobPt-3]) != 0 {
 				eob += 1 << eobShift
 			}
 			for i := 1; i < max(0, eobPt-2); i++ {
@@ -569,13 +569,13 @@ func (t *tile) coeffs(plane, startX, startY, txSz int) error {
 			pos := int(scan[c])
 			var level int
 			if c == eob-1 {
-				level = t.d.Symbol(t.cdf.CoeffBaseEob[txSzCtx][ptype][t.coeffBaseEobCtx(txSz, c)][:]) + 1
+				level = t.d.Symbol3(&t.cdf.CoeffBaseEob[txSzCtx][ptype][t.coeffBaseEobCtx(txSz, c)]) + 1
 			} else {
-				level = t.d.Symbol(t.cdf.CoeffBase[txSzCtx][ptype][t.coeffBaseCtx(txSz, class, pos)][:])
+				level = t.d.Symbol4(&t.cdf.CoeffBase[txSzCtx][ptype][t.coeffBaseCtx(txSz, class, pos)])
 			}
 			if level > numBaseLevels {
 				for idx := 0; idx < coeffBaseRange/(brCdfSize-1); idx++ {
-					br := t.d.Symbol(t.cdf.CoeffBr[min(txSzCtx, 3)][ptype][lv.coeffBrCtx(class, bwl, pos)][:])
+					br := t.d.Symbol4(&t.cdf.CoeffBr[min(txSzCtx, 3)][ptype][lv.coeffBrCtx(class, bwl, pos)])
 					level += br
 					if br < brCdfSize-1 {
 						break
@@ -590,7 +590,7 @@ func (t *tile) coeffs(plane, startX, startY, txSz int) error {
 			q := lv.at(levelIndex(bwl, pos))
 			if q != 0 {
 				if c == 0 {
-					sign = t.d.Symbol(t.cdf.DcSign[ptype][t.dcSignCtx(plane, x4, y4, w4, h4)][:])
+					sign = t.d.Symbol2(&t.cdf.DcSign[ptype][t.dcSignCtx(plane, x4, y4, w4, h4)])
 				} else {
 					sign = t.d.Literal(1)
 				}
