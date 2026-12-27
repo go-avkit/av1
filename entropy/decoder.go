@@ -172,6 +172,35 @@ func (d *Decoder) Bool() int {
 	return 0
 }
 
+// Bit is Bool without the refill of the window, which is what lets it be
+// inlined into its callers: a call in its body would exceed the compiler's
+// inlining budget. The caller must call Refill before the next read of any
+// kind. read_bool is read_symbol with the CDF {16384, 32768}, so
+// cur = ((R >> 8) << 7) + 4, and nothing is adapted.
+func (d *Decoder) Bit() (b int) {
+	c := d.rng>>8<<7 + minProb
+	dif := d.dif
+	if v := uint64(c) << 48; dif >= v {
+		dif, c = dif-v, d.rng-c
+	} else {
+		b = 1
+	}
+	n := 16 - bits.Len32(c)
+	d.rng, d.dif = c<<n, dif<<n
+	d.cnt -= n
+	d.maxBits -= n
+	d.nsym++
+	return
+}
+
+// Refill reloads the window if the last Bit used up its look-ahead. It is the
+// second half of Bit: inlinable too, with the loading itself out of line.
+func (d *Decoder) Refill() {
+	if d.cnt < 0 {
+		d.refill()
+	}
+}
+
 // Literal decodes an n-bit unsigned value, most significant bit first
 // (read_literal, 8.2.5).
 func (d *Decoder) Literal(n int) int {
