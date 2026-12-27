@@ -551,7 +551,9 @@ func (t *tile) coeffs(plane, startX, startY, txSz int) error {
 				eob += 1 << eobShift
 			}
 			for i := 1; i < max(0, eobPt-2); i++ {
-				if t.d.Literal(1) != 0 {
+				bit := t.d.Bit()
+				t.d.Refill()
+				if bit != 0 {
 					eob += 1 << (max(0, eobPt-2) - 1 - i)
 				}
 			}
@@ -592,7 +594,8 @@ func (t *tile) coeffs(plane, startX, startY, txSz int) error {
 				if c == 0 {
 					sign = t.d.Symbol2(&t.cdf.DcSign[ptype][t.dcSignCtx(plane, x4, y4, w4, h4)])
 				} else {
-					sign = t.d.Literal(1)
+					sign = t.d.Bit()
+					t.d.Refill()
 				}
 			}
 			if q > numBaseLevels+coeffBaseRange {

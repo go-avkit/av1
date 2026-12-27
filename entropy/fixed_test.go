@@ -38,6 +38,8 @@ type fixedCDFs struct {
 // runFixed reads the same stream with the fixed-size readers and with the
 // spec-form Symbol, with bools and general reads in between, and compares the
 // symbol, the CDF with its count and the whole decoder state after every read.
+// The equiprobable bits are read with Bool and with Bit followed by Refill;
+// their reference is Symbol on the CDF of 8.2.3, which shares no code with Bit.
 // The bit-at-a-time specification port is a third witness.
 func runFixed(t *testing.T, buf []byte, noAdapt bool, seed int64, ops int) {
 	t.Helper()
@@ -60,7 +62,7 @@ func runFixed(t *testing.T, buf []byte, noAdapt bool, seed int64, ops int) {
 		if s.maxBits < -60 {
 			return // the specification's padding model is exhausted
 		}
-		i, kind := r.Intn(len(fast)), r.Intn(4)
+		i, kind := r.Intn(len(fast)), r.Intn(5)
 		var a, b, c int
 		var got, want []uint16
 		switch kind {
@@ -73,8 +75,12 @@ func runFixed(t *testing.T, buf []byte, noAdapt bool, seed int64, ops int) {
 		case 2:
 			a, b, c = d.Symbol4(&fast[i].four), ref.Symbol(slow[i].four[:]), s.symbol(port[i][2])
 			got, want = fast[i].four[:], slow[i].four[:]
+		case 3:
+			a, b, c = d.Bool(), boolRef(&ref), s.bool()
 		default:
-			a, b, c = d.Bool(), ref.Bool(), s.bool()
+			a = d.Bit()
+			d.Refill()
+			b, c = boolRef(&ref), s.bool()
 		}
 		if a != b || a != c {
 			t.Fatalf("op %d kind %d: symbol %d, Symbol %d, spec %d", k, kind, a, b, c)
@@ -84,10 +90,10 @@ func runFixed(t *testing.T, buf []byte, noAdapt bool, seed int64, ops int) {
 		}
 		if d.dif != ref.dif || d.cnt != ref.cnt || d.pos != ref.pos || d.rng != ref.rng ||
 			d.maxBits != ref.maxBits || d.nsym != ref.nsym {
-			t.Fatalf("op %d kind %d: state %d/%x/%d, Symbol %d/%x/%d", k, kind, d.rng, d.dif, d.maxBits, ref.rng, ref.dif, ref.maxBits)
+			t.Fatalf("op %d kind %d: state %d/%x/%d, Symbol %d/%x/%d", k, kind, d.rng, d.dif, d.MaxBits(), ref.rng, ref.dif, ref.MaxBits())
 		}
 		if d.MaxBits() != s.maxBits || int(d.rng) != s.rng || int(d.dif>>48) != s.value {
-			t.Fatalf("op %d kind %d: state %d/%d/%d, spec %d/%d/%d", k, kind, d.rng, d.dif>>48, d.maxBits, s.rng, s.value, s.maxBits)
+			t.Fatalf("op %d kind %d: state %d/%d/%d, spec %d/%d/%d", k, kind, d.rng, d.dif>>48, d.MaxBits(), s.rng, s.value, s.maxBits)
 		}
 	}
 }
@@ -102,6 +108,71 @@ func TestFixedReadersMatchSymbol(t *testing.T) {
 		buf := make([]byte, n)
 		r.Read(buf)
 		runFixed(t, buf, iter%5 == 0, int64(iter), 2000)
+	}
+}
+
+// boolRef is read_bool in its specification form: read_symbol with the CDF
+// {16384, 32768}, discarded after the read.
+func boolRef(d *Decoder) int {
+	cdf := [3]uint16{1 << 14, 1 << 15, 0}
+	return d.Symbol(cdf[:])
+}
+
+// TestBitRefillEdges reads only bits, far past the end of short and long
+// buffers, and requires that every case of Refill was met: nothing to do, with
+// an exhausted and with a remaining look-ahead, a load from the buffer and a
+// load that ran into the padding.
+func TestBitRefillEdges(t *testing.T) {
+	r := rand.New(rand.NewSource(5))
+	var idle, empty, loaded, padded int
+	for iter := 0; iter < 400; iter++ {
+		buf := make([]byte, 1+iter%40)
+		switch iter % 4 {
+		case 0: // all zeros
+		case 1:
+			for i := range buf {
+				buf[i] = 0xFF
+			}
+		default:
+			r.Read(buf)
+		}
+		var d Decoder
+		if err := d.Init(buf, false); err != nil {
+			t.Fatal(err)
+		}
+		ref := d
+		for k := 0; k < 8*len(buf)+200; k++ {
+			a := d.Bit()
+			left, cnt, pos, dif := d.MaxBits(), d.cnt, d.pos, d.dif
+			d.Refill()
+			if d.MaxBits() != left {
+				t.Fatalf("len %d op %d: Refill moved MaxBits from %d to %d", len(buf), k, left, d.MaxBits())
+			}
+			switch {
+			case cnt >= 0:
+				if d.cnt != cnt || d.pos != pos || d.dif != dif {
+					t.Fatalf("len %d op %d: Refill changed a window with %d bits", len(buf), k, cnt)
+				}
+				idle++
+				if cnt == 0 {
+					empty++
+				}
+			case d.cnt-cnt > 8*(d.pos-pos): // more bits than the bytes taken
+				padded++
+			default:
+				loaded++
+			}
+			if b := boolRef(&ref); a != b {
+				t.Fatalf("len %d op %d: Bit %d, Symbol %d", len(buf), k, a, b)
+			}
+			if d.dif != ref.dif || d.cnt != ref.cnt || d.pos != ref.pos || d.rng != ref.rng ||
+				d.maxBits != ref.maxBits || d.nsym != ref.nsym {
+				t.Fatalf("len %d op %d: state %d/%x/%d, Symbol %d/%x/%d", len(buf), k, d.rng, d.dif, d.MaxBits(), ref.rng, ref.dif, ref.MaxBits())
+			}
+		}
+	}
+	if idle == 0 || empty == 0 || loaded == 0 || padded == 0 {
+		t.Fatalf("cases not met: idle %d, empty %d, loaded %d, padded %d", idle, empty, loaded, padded)
 	}
 }
 
