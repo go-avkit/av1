@@ -21,7 +21,7 @@ jobs:
           - {name: darwin-arm64, os: macos-latest}
           - {name: windows-amd64, os: windows-latest}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-go@v5
         with:
           go-version: stable
@@ -55,7 +55,7 @@ jobs:
   vulncheck:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-go@v5
         with:
           go-version: stable
